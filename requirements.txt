@@ -1,0 +1,5 @@
+pandas>=2.0
+pandas-ta>=0.3.14b
+mplfinance>=0.12.10b0
+python-dotenv>=1.0
+pytest>=8.0

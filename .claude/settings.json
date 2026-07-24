@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -c \"if echo \\\"$CLAUDE_TOOL_INPUT\\\" | grep -q 'git commit'; then echo 'HOOK REMINDER: A commit was just made. Update README.md to reflect the current state of the project — current phase, what works, and changelog entry.'; fi\""
+          }
+        ]
+      }
+    ]
+  }
+}

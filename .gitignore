@@ -1,0 +1,40 @@
+# Virtual environment
+venv/
+
+# Environment variables / secrets — NEVER commit these
+.env
+!.env.example
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+
+# Distribution / packaging
+*.egg-info/
+dist/
+build/
+
+# SQLite databases (data, not code)
+*.db
+*.sqlite3
+
+# MT5 terminal files
+*.log
+mt5_logs/
+
+# IDE / editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+Thumbs.db
+.DS_Store
+
+# Test / coverage artifacts
+.pytest_cache/
+htmlcov/
+.coverage
