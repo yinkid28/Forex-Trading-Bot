@@ -28,6 +28,7 @@ def fetch_candles(
     symbol: str,
     timeframe: str = "H1",
     num_candles: int = 500,
+    from_date: datetime | None = None,
 ) -> pd.DataFrame:
     """Fetch historical candles from MT5.
 
@@ -35,6 +36,8 @@ def fetch_candles(
         symbol: The trading pair, e.g. "EURUSD".
         timeframe: Candle period — one of the keys in TIMEFRAMES.
         num_candles: How many candles to fetch (most recent).
+        from_date: If provided, fetch candles starting from this UTC datetime
+            instead of the most recent. Useful for incremental sync.
 
     Returns:
         DataFrame with columns: time, open, high, low, close, tick_volume,
@@ -48,7 +51,10 @@ def fetch_candles(
         valid = ", ".join(TIMEFRAMES.keys())
         raise ValueError(f"Invalid timeframe '{timeframe}'. Use one of: {valid}")
 
-    rates = mt5.copy_rates_from_pos(symbol, tf, 0, num_candles)
+    if from_date is not None:
+        rates = mt5.copy_rates_from(symbol, tf, from_date, num_candles)
+    else:
+        rates = mt5.copy_rates_from_pos(symbol, tf, 0, num_candles)
 
     if rates is None or len(rates) == 0:
         error = mt5.last_error()

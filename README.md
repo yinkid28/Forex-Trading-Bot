@@ -17,7 +17,7 @@ The data pipeline is functional: Python connects to MT5, fetches historical cand
 - [x] Indicator computation (RSI, MACD, SMA, ATR)
 - [x] Candlestick chart plotting with indicators overlay
 - [x] 22 passing tests covering data fetching and indicator math
-- [ ] SQLite storage for historical data
+- [x] SQLite storage for historical data
 - [ ] Scheduled/continuous data fetching
 
 ## How to Run
@@ -63,6 +63,7 @@ forex-trading-bot/
 ├── data/
 │   ├── mt5_connection.py  # MT5 connect/disconnect, credential loading
 │   ├── candle_fetcher.py  # Fetch historical OHLCV candles
+│   ├── candle_store.py    # SQLite storage for historical data
 │   ├── indicators.py      # RSI, MACD, SMA, ATR computation
 │   └── chart.py           # Candlestick chart plotting
 ├── engine/                # Trading engine (Phase 2)
@@ -70,6 +71,7 @@ forex-trading-bot/
 ├── api/                   # FastAPI + Telegram (Phase 5)
 ├── tests/
 │   ├── test_candle_fetcher.py
+│   ├── test_candle_store.py
 │   └── test_indicators.py
 ├── .env.example
 ├── requirements.txt
