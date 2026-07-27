@@ -28,6 +28,11 @@ class MT5Connection:
         self.path = os.getenv("MT5_PATH", "")
         self._connected = False
 
+    @property
+    def is_connected(self) -> bool:
+        """Whether the MT5 terminal is currently connected."""
+        return self._connected
+
     def connect(self) -> bool:
         """Initialize MT5 terminal and log in. Returns True on success."""
         init_kwargs = {}

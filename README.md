@@ -16,9 +16,9 @@ The data pipeline is functional: Python connects to MT5, fetches historical cand
 - [x] Historical candle fetching (any symbol, any timeframe)
 - [x] Indicator computation (RSI, MACD, SMA, ATR)
 - [x] Candlestick chart plotting with indicators overlay
-- [x] 22 passing tests covering data fetching and indicator math
+- [x] 22+ passing tests covering data fetching, indicator math, and scheduler
 - [x] SQLite storage for historical data
-- [ ] Scheduled/continuous data fetching
+- [x] Scheduled/continuous data fetching
 
 ## How to Run
 
@@ -52,7 +52,10 @@ with MT5Connection() as conn:
     plot_candles(df, title='EURUSD H1', num_candles=100, save_path='chart.png')
 "
 
-# 6. Run tests
+# 6. Start the scheduler (continuous data sync)
+python main.py              # Ctrl+C to stop
+
+# 7. Run tests
 python -m pytest tests/ -v
 ```
 
@@ -60,10 +63,12 @@ python -m pytest tests/ -v
 
 ```
 forex-trading-bot/
+├── main.py                # Entry point — starts the candle scheduler
 ├── data/
 │   ├── mt5_connection.py  # MT5 connect/disconnect, credential loading
 │   ├── candle_fetcher.py  # Fetch historical OHLCV candles
 │   ├── candle_store.py    # SQLite storage for historical data
+│   ├── scheduler.py       # APScheduler-based continuous data sync
 │   ├── indicators.py      # RSI, MACD, SMA, ATR computation
 │   └── chart.py           # Candlestick chart plotting
 ├── engine/                # Trading engine (Phase 2)
@@ -72,7 +77,8 @@ forex-trading-bot/
 ├── tests/
 │   ├── test_candle_fetcher.py
 │   ├── test_candle_store.py
-│   └── test_indicators.py
+│   ├── test_indicators.py
+│   └── test_scheduler.py
 ├── .env.example
 ├── requirements.txt
 └── README.md
@@ -92,4 +98,4 @@ forex-trading-bot/
 
 | Phase | Status | Summary |
 |-------|--------|---------|
-| 1 — Data Pipeline | In Progress | Project skeleton, MT5 connection, candle fetching, indicators (RSI/MACD/SMA/ATR), chart plotting, 22 passing tests |
+| 1 — Data Pipeline | In Progress | Project skeleton, MT5 connection, candle fetching, indicators (RSI/MACD/SMA/ATR), chart plotting, SQLite storage, scheduled sync |
