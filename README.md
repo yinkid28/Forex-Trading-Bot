@@ -72,11 +72,13 @@ forex-trading-bot/
 │   ├── indicators.py      # RSI, MACD, SMA, ATR computation
 │   └── chart.py           # Candlestick chart plotting
 ├── engine/
-│   └── account_state.py   # Read-only account & position state from MT5
+│   ├── account_state.py   # Read-only account & position state from MT5
+│   └── order_executor.py  # Market order execution (BUY/SELL, close)
 ├── strategy/              # Strategy logic (Phase 3)
 ├── api/                   # FastAPI + Telegram (Phase 5)
 ├── tests/
 │   ├── test_account_state.py
+│   ├── test_order_executor.py
 │   ├── test_candle_fetcher.py
 │   ├── test_candle_store.py
 │   ├── test_indicators.py
