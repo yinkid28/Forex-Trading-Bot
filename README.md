@@ -71,10 +71,12 @@ forex-trading-bot/
 │   ├── scheduler.py       # APScheduler-based continuous data sync
 │   ├── indicators.py      # RSI, MACD, SMA, ATR computation
 │   └── chart.py           # Candlestick chart plotting
-├── engine/                # Trading engine (Phase 2)
+├── engine/
+│   └── account_state.py   # Read-only account & position state from MT5
 ├── strategy/              # Strategy logic (Phase 3)
 ├── api/                   # FastAPI + Telegram (Phase 5)
 ├── tests/
+│   ├── test_account_state.py
 │   ├── test_candle_fetcher.py
 │   ├── test_candle_store.py
 │   ├── test_indicators.py
