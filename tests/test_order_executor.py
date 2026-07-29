@@ -2,24 +2,32 @@
 
 import logging
 from types import SimpleNamespace
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, PropertyMock, call, patch
 
 import pytest
 
 from engine.order_executor import (
     DEFAULT_DEVIATION,
     DEFAULT_MAGIC,
+    FILLING_FLAG_FOK,
+    FILLING_FLAG_IOC,
     OPPOSITE_TYPE,
+    ORDER_CHECK_RETCODE_OK,
+    ORDER_FILLING_FOK,
     ORDER_FILLING_IOC,
     ORDER_TIME_GTC,
     ORDER_TYPE_BUY,
     ORDER_TYPE_LABELS,
     ORDER_TYPE_MAP,
     ORDER_TYPE_SELL,
+    RETRYABLE_RETCODES,
+    RETRY_BASE_DELAY,
     TRADE_ACTION_DEAL,
     TRADE_RETCODE_DONE,
     OrderExecutor,
+    OrderPreCheckError,
     OrderResult,
+    _detect_filling_mode,
 )
 
 
@@ -61,6 +69,20 @@ def _make_mock_position(**overrides):
     return SimpleNamespace(**defaults)
 
 
+def _make_mock_symbol_info(**overrides):
+    """Return a SimpleNamespace mimicking mt5.symbol_info() output."""
+    defaults = dict(filling_mode=3)  # both FOK and IOC supported
+    defaults.update(overrides)
+    return SimpleNamespace(**defaults)
+
+
+def _make_mock_order_check(**overrides):
+    """Return a SimpleNamespace mimicking mt5.order_check() output."""
+    defaults = dict(retcode=0, comment="Done")
+    defaults.update(overrides)
+    return SimpleNamespace(**defaults)
+
+
 def _make_connected_mock():
     """Return a MagicMock connection with is_connected=True."""
     mock_conn = MagicMock()
@@ -73,6 +95,12 @@ def _make_disconnected_mock():
     mock_conn = MagicMock()
     type(mock_conn).is_connected = PropertyMock(return_value=False)
     return mock_conn
+
+
+def _setup_happy_path(mock_mt5):
+    """Wire up symbol_info and order_check so happy-path tests pass."""
+    mock_mt5.symbol_info.return_value = _make_mock_symbol_info()
+    mock_mt5.order_check.return_value = _make_mock_order_check()
 
 
 # ---------------------------------------------------------------------------
@@ -151,6 +179,59 @@ class TestEnsureConnected:
 
 
 # ---------------------------------------------------------------------------
+# _detect_filling_mode (pure function)
+# ---------------------------------------------------------------------------
+
+class TestDetectFillingMode:
+    def test_ioc_preferred_when_both_supported(self):
+        assert _detect_filling_mode(FILLING_FLAG_IOC | FILLING_FLAG_FOK) == ORDER_FILLING_IOC
+
+    def test_ioc_only(self):
+        assert _detect_filling_mode(FILLING_FLAG_IOC) == ORDER_FILLING_IOC
+
+    def test_fok_fallback_when_ioc_unsupported(self):
+        assert _detect_filling_mode(FILLING_FLAG_FOK) == ORDER_FILLING_FOK
+
+    def test_neither_supported_raises(self):
+        with pytest.raises(RuntimeError, match="neither IOC nor FOK"):
+            _detect_filling_mode(0)
+
+    def test_extra_bits_ignored(self):
+        # Higher bits set, IOC still detected
+        assert _detect_filling_mode(0b11110010) == ORDER_FILLING_IOC
+        # Higher bits set, FOK detected when IOC bit clear
+        assert _detect_filling_mode(0b11110001) == ORDER_FILLING_FOK
+
+
+# ---------------------------------------------------------------------------
+# OrderPreCheckError
+# ---------------------------------------------------------------------------
+
+class TestOrderPreCheckError:
+    def test_is_runtime_error_subclass(self):
+        err = OrderPreCheckError(retcode=10016, comment="Bad volume")
+        assert isinstance(err, RuntimeError)
+
+    def test_stores_retcode_and_comment(self):
+        err = OrderPreCheckError(retcode=10016, comment="Bad volume")
+        assert err.retcode == 10016
+        assert err.comment == "Bad volume"
+
+    def test_message_includes_details(self):
+        err = OrderPreCheckError(retcode=10016, comment="Bad volume")
+        assert "10016" in str(err)
+        assert "Bad volume" in str(err)
+
+    def test_caught_by_except_runtime_error(self):
+        with pytest.raises(RuntimeError):
+            raise OrderPreCheckError(retcode=1, comment="test")
+
+    def test_caught_specifically(self):
+        with pytest.raises(OrderPreCheckError):
+            raise OrderPreCheckError(retcode=1, comment="test")
+
+
+# ---------------------------------------------------------------------------
 # open_market_order
 # ---------------------------------------------------------------------------
 
@@ -192,6 +273,7 @@ class TestOpenMarketOrder:
     # --- Tick failures ---
 
     def test_tick_none_raises_runtime_error(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.symbol_info_tick.return_value = None
         mock_mt5.last_error.return_value = (-1, "No tick")
 
@@ -202,6 +284,7 @@ class TestOpenMarketOrder:
     # --- Price selection ---
 
     def test_buy_uses_ask_price(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.symbol_info_tick.return_value = _make_mock_tick(
             ask=1.20000, bid=1.19950,
         )
@@ -216,6 +299,7 @@ class TestOpenMarketOrder:
         assert request["price"] == 1.20000
 
     def test_sell_uses_bid_price(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.symbol_info_tick.return_value = _make_mock_tick(
             ask=1.20000, bid=1.19950,
         )
@@ -232,6 +316,7 @@ class TestOpenMarketOrder:
     # --- Success path ---
 
     def test_success_returns_correct_order_result(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
         mock_mt5.order_send.return_value = _make_mock_order_result(
             retcode=TRADE_RETCODE_DONE,
@@ -261,6 +346,7 @@ class TestOpenMarketOrder:
     # --- Rejection path ---
 
     def test_rejection_returns_success_false(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
         mock_mt5.order_send.return_value = _make_mock_order_result(
             retcode=10016,
@@ -281,6 +367,7 @@ class TestOpenMarketOrder:
     # --- order_send returns None ---
 
     def test_order_send_none_raises_runtime_error(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
         mock_mt5.order_send.return_value = None
         mock_mt5.last_error.return_value = (-1, "Send failed")
@@ -292,6 +379,7 @@ class TestOpenMarketOrder:
     # --- Request dict completeness ---
 
     def test_request_has_all_required_fields(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
         mock_mt5.order_send.return_value = _make_mock_order_result()
 
@@ -312,6 +400,7 @@ class TestOpenMarketOrder:
     # --- Custom parameters ---
 
     def test_custom_deviation_magic_comment_passed_through(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
         mock_mt5.order_send.return_value = _make_mock_order_result()
 
@@ -331,6 +420,7 @@ class TestOpenMarketOrder:
     # --- Case insensitivity ---
 
     def test_order_type_is_case_insensitive(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
         mock_mt5.order_send.return_value = _make_mock_order_result()
 
@@ -347,6 +437,7 @@ class TestOpenMarketOrder:
     # --- Logging ---
 
     def test_logs_info_on_success(self, mock_mt5, caplog):
+        _setup_happy_path(mock_mt5)
         mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
         mock_mt5.order_send.return_value = _make_mock_order_result()
 
@@ -358,6 +449,7 @@ class TestOpenMarketOrder:
         assert "Filled BUY EURUSD" in caplog.text
 
     def test_logs_warning_on_rejection(self, mock_mt5, caplog):
+        _setup_happy_path(mock_mt5)
         mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
         mock_mt5.order_send.return_value = _make_mock_order_result(
             retcode=10016, comment="Invalid volume",
@@ -417,6 +509,7 @@ class TestClosePosition:
     # --- Tick failure ---
 
     def test_tick_none_raises_runtime_error(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.positions_get.return_value = (
             _make_mock_position(type=ORDER_TYPE_BUY),
         )
@@ -430,6 +523,7 @@ class TestClosePosition:
     # --- Close direction and price ---
 
     def test_buy_position_closed_with_sell_at_bid(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.positions_get.return_value = (
             _make_mock_position(type=ORDER_TYPE_BUY, volume=0.05),
         )
@@ -449,6 +543,7 @@ class TestClosePosition:
         assert request["volume"] == 0.05
 
     def test_sell_position_closed_with_buy_at_ask(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.positions_get.return_value = (
             _make_mock_position(type=ORDER_TYPE_SELL, volume=0.10),
         )
@@ -470,6 +565,7 @@ class TestClosePosition:
     # --- Success path ---
 
     def test_success_returns_correct_order_result(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.positions_get.return_value = (
             _make_mock_position(
                 ticket=100001, symbol="GBPUSD",
@@ -501,6 +597,7 @@ class TestClosePosition:
     # --- Rejection path ---
 
     def test_rejection_returns_success_false(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.positions_get.return_value = (
             _make_mock_position(type=ORDER_TYPE_BUY),
         )
@@ -522,6 +619,7 @@ class TestClosePosition:
     # --- Request includes position field ---
 
     def test_request_includes_position_ticket(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.positions_get.return_value = (
             _make_mock_position(ticket=54321),
         )
@@ -537,6 +635,7 @@ class TestClosePosition:
     # --- order_send returns None ---
 
     def test_order_send_none_raises_runtime_error(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
         mock_mt5.positions_get.return_value = (
             _make_mock_position(type=ORDER_TYPE_BUY),
         )
@@ -551,6 +650,7 @@ class TestClosePosition:
     # --- Logging ---
 
     def test_logs_info_on_close_success(self, mock_mt5, caplog):
+        _setup_happy_path(mock_mt5)
         mock_mt5.positions_get.return_value = (
             _make_mock_position(
                 ticket=100001, symbol="EURUSD",
@@ -568,6 +668,7 @@ class TestClosePosition:
         assert "Closed #100001" in caplog.text
 
     def test_logs_warning_on_close_rejection(self, mock_mt5, caplog):
+        _setup_happy_path(mock_mt5)
         mock_mt5.positions_get.return_value = (
             _make_mock_position(
                 ticket=100001, symbol="EURUSD",
@@ -585,3 +686,366 @@ class TestClosePosition:
 
         assert "Close rejected #100001" in caplog.text
         assert "Market closed" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# order_check pre-validation
+# ---------------------------------------------------------------------------
+
+@patch("engine.order_executor.mt5")
+class TestOrderCheck:
+    def test_check_none_raises_runtime_error(self, mock_mt5):
+        mock_mt5.symbol_info.return_value = _make_mock_symbol_info()
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_check.return_value = None
+        mock_mt5.last_error.return_value = (-1, "Check failed")
+
+        executor = OrderExecutor(_make_connected_mock())
+        with pytest.raises(RuntimeError, match="order_check.*returned None"):
+            executor.open_market_order("EURUSD", "BUY", 0.01)
+
+    def test_check_nonzero_retcode_raises_precheck_error(self, mock_mt5):
+        mock_mt5.symbol_info.return_value = _make_mock_symbol_info()
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_check.return_value = _make_mock_order_check(
+            retcode=10016, comment="Invalid volume",
+        )
+
+        executor = OrderExecutor(_make_connected_mock())
+        with pytest.raises(OrderPreCheckError) as exc_info:
+            executor.open_market_order("EURUSD", "BUY", 0.01)
+
+        assert exc_info.value.retcode == 10016
+        assert exc_info.value.comment == "Invalid volume"
+
+    def test_check_called_before_send(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_send.return_value = _make_mock_order_result()
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.open_market_order("EURUSD", "BUY", 0.01)
+
+        mock_mt5.order_check.assert_called_once()
+        mock_mt5.order_send.assert_called_once()
+
+    def test_close_position_also_checks(self, mock_mt5):
+        _setup_happy_path(mock_mt5)
+        mock_mt5.positions_get.return_value = (
+            _make_mock_position(type=ORDER_TYPE_BUY),
+        )
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_send.return_value = _make_mock_order_result()
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.close_position(100001)
+
+        mock_mt5.order_check.assert_called_once()
+
+    def test_check_none_on_close_raises_runtime_error(self, mock_mt5):
+        mock_mt5.symbol_info.return_value = _make_mock_symbol_info()
+        mock_mt5.positions_get.return_value = (
+            _make_mock_position(type=ORDER_TYPE_BUY),
+        )
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_check.return_value = None
+        mock_mt5.last_error.return_value = (-1, "Check failed")
+
+        executor = OrderExecutor(_make_connected_mock())
+        with pytest.raises(RuntimeError, match="order_check.*returned None"):
+            executor.close_position(100001)
+
+
+# ---------------------------------------------------------------------------
+# symbol_info for filling mode
+# ---------------------------------------------------------------------------
+
+@patch("engine.order_executor.mt5")
+class TestSymbolInfoForFilling:
+    def test_symbol_info_none_raises_runtime_error(self, mock_mt5):
+        mock_mt5.symbol_info.return_value = None
+        mock_mt5.last_error.return_value = (-1, "No symbol")
+
+        executor = OrderExecutor(_make_connected_mock())
+        with pytest.raises(RuntimeError, match="symbol_info.*returned None"):
+            executor.open_market_order("BADPAIR", "BUY", 0.01)
+
+    def test_fok_used_when_ioc_unsupported(self, mock_mt5):
+        mock_mt5.symbol_info.return_value = _make_mock_symbol_info(
+            filling_mode=FILLING_FLAG_FOK,
+        )
+        mock_mt5.order_check.return_value = _make_mock_order_check()
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_send.return_value = _make_mock_order_result()
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.open_market_order("EURUSD", "BUY", 0.01)
+
+        request = mock_mt5.order_send.call_args[0][0]
+        assert request["type_filling"] == ORDER_FILLING_FOK
+
+    def test_close_position_uses_detected_filling(self, mock_mt5):
+        mock_mt5.symbol_info.return_value = _make_mock_symbol_info(
+            filling_mode=FILLING_FLAG_FOK,
+        )
+        mock_mt5.order_check.return_value = _make_mock_order_check()
+        mock_mt5.positions_get.return_value = (
+            _make_mock_position(type=ORDER_TYPE_BUY),
+        )
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_send.return_value = _make_mock_order_result()
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.close_position(100001)
+
+        request = mock_mt5.order_send.call_args[0][0]
+        assert request["type_filling"] == ORDER_FILLING_FOK
+
+    def test_symbol_info_none_on_close_raises_runtime_error(self, mock_mt5):
+        mock_mt5.positions_get.return_value = (
+            _make_mock_position(type=ORDER_TYPE_BUY),
+        )
+        mock_mt5.symbol_info.return_value = None
+        mock_mt5.last_error.return_value = (-1, "No symbol")
+
+        executor = OrderExecutor(_make_connected_mock())
+        with pytest.raises(RuntimeError, match="symbol_info.*returned None"):
+            executor.close_position(100001)
+
+
+# ---------------------------------------------------------------------------
+# Retry — open_market_order
+# ---------------------------------------------------------------------------
+
+@patch("engine.order_executor.time")
+@patch("engine.order_executor.mt5")
+class TestRetryOpenMarketOrder:
+    def test_retry_on_requote_then_succeed(self, mock_mt5, mock_time):
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_send.side_effect = [
+            _make_mock_order_result(retcode=10004, comment="Requote"),
+            _make_mock_order_result(retcode=TRADE_RETCODE_DONE),
+        ]
+
+        executor = OrderExecutor(_make_connected_mock())
+        result = executor.open_market_order("EURUSD", "BUY", 0.01)
+
+        assert result.success is True
+        assert mock_mt5.order_send.call_count == 2
+        mock_time.sleep.assert_called_once_with(RETRY_BASE_DELAY)
+
+    def test_max_retries_exhausted(self, mock_mt5, mock_time):
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        # All 4 attempts (1 initial + 3 retries) fail with requote
+        mock_mt5.order_send.return_value = _make_mock_order_result(
+            retcode=10004, comment="Requote",
+        )
+
+        executor = OrderExecutor(_make_connected_mock())
+        result = executor.open_market_order("EURUSD", "BUY", 0.01)
+
+        assert result.success is False
+        assert result.retcode == 10004
+        assert mock_mt5.order_send.call_count == 4  # 1 + 3 retries
+
+    def test_non_retryable_not_retried(self, mock_mt5, mock_time):
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_send.return_value = _make_mock_order_result(
+            retcode=10016, comment="Invalid volume",
+        )
+
+        executor = OrderExecutor(_make_connected_mock())
+        result = executor.open_market_order("EURUSD", "BUY", 0.01)
+
+        assert result.success is False
+        assert mock_mt5.order_send.call_count == 1
+        mock_time.sleep.assert_not_called()
+
+    def test_exponential_backoff_delays(self, mock_mt5, mock_time):
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_send.side_effect = [
+            _make_mock_order_result(retcode=10004),
+            _make_mock_order_result(retcode=10004),
+            _make_mock_order_result(retcode=10004),
+            _make_mock_order_result(retcode=TRADE_RETCODE_DONE),
+        ]
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.open_market_order("EURUSD", "BUY", 0.01)
+
+        assert mock_time.sleep.call_args_list == [
+            call(0.5),   # 0.5 * 2^0
+            call(1.0),   # 0.5 * 2^1
+            call(2.0),   # 0.5 * 2^2
+        ]
+
+    def test_price_refreshed_on_retry(self, mock_mt5, mock_time):
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.side_effect = [
+            _make_mock_tick(ask=1.10000),  # initial
+            _make_mock_tick(ask=1.10100),  # retry refresh
+        ]
+        mock_mt5.order_send.side_effect = [
+            _make_mock_order_result(retcode=10004),
+            _make_mock_order_result(retcode=TRADE_RETCODE_DONE),
+        ]
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.open_market_order("EURUSD", "BUY", 0.01)
+
+        # The second order_send should use the refreshed price
+        second_request = mock_mt5.order_send.call_args_list[1][0][0]
+        assert second_request["price"] == 1.10100
+
+    def test_order_check_failure_during_retry_raises(self, mock_mt5, mock_time):
+        mock_mt5.symbol_info.return_value = _make_mock_symbol_info()
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        # First check passes, send returns retryable; second check fails
+        mock_mt5.order_check.side_effect = [
+            _make_mock_order_check(retcode=0),
+            _make_mock_order_check(retcode=10016, comment="Margin too low"),
+        ]
+        mock_mt5.order_send.return_value = _make_mock_order_result(
+            retcode=10004, comment="Requote",
+        )
+
+        executor = OrderExecutor(_make_connected_mock())
+        with pytest.raises(OrderPreCheckError) as exc_info:
+            executor.open_market_order("EURUSD", "BUY", 0.01)
+
+        assert exc_info.value.retcode == 10016
+        assert exc_info.value.comment == "Margin too low"
+        assert mock_mt5.order_send.call_count == 1  # only first attempt
+
+    def test_max_retries_zero_no_retry(self, mock_mt5, mock_time):
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_send.return_value = _make_mock_order_result(
+            retcode=10004, comment="Requote",
+        )
+
+        executor = OrderExecutor(_make_connected_mock())
+        result = executor.open_market_order(
+            "EURUSD", "BUY", 0.01, max_retries=0,
+        )
+
+        assert result.success is False
+        assert mock_mt5.order_send.call_count == 1
+        mock_time.sleep.assert_not_called()
+
+    def test_retry_warnings_logged(self, mock_mt5, mock_time, caplog):
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_send.side_effect = [
+            _make_mock_order_result(retcode=10004, comment="Requote"),
+            _make_mock_order_result(retcode=TRADE_RETCODE_DONE),
+        ]
+
+        executor = OrderExecutor(_make_connected_mock())
+        with caplog.at_level(logging.WARNING, logger="engine.order_executor"):
+            executor.open_market_order("EURUSD", "BUY", 0.01)
+
+        assert "Retryable failure retcode=10004" in caplog.text
+
+    def test_order_send_none_on_retry_raises(self, mock_mt5, mock_time):
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_send.side_effect = [
+            _make_mock_order_result(retcode=10004),
+            None,
+        ]
+        mock_mt5.last_error.return_value = (-1, "Bridge down")
+
+        executor = OrderExecutor(_make_connected_mock())
+        with pytest.raises(RuntimeError, match="order_send.*returned None"):
+            executor.open_market_order("EURUSD", "BUY", 0.01)
+
+
+# ---------------------------------------------------------------------------
+# Retry — close_position
+# ---------------------------------------------------------------------------
+
+@patch("engine.order_executor.time")
+@patch("engine.order_executor.mt5")
+class TestRetryClosePosition:
+    def test_retry_succeeds(self, mock_mt5, mock_time):
+        _setup_happy_path(mock_mt5)
+        mock_mt5.positions_get.return_value = (
+            _make_mock_position(type=ORDER_TYPE_BUY),
+        )
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_send.side_effect = [
+            _make_mock_order_result(retcode=10004, comment="Requote"),
+            _make_mock_order_result(retcode=TRADE_RETCODE_DONE),
+        ]
+
+        executor = OrderExecutor(_make_connected_mock())
+        result = executor.close_position(100001)
+
+        assert result.success is True
+        assert mock_mt5.order_send.call_count == 2
+
+    def test_exhausted_returns_failure(self, mock_mt5, mock_time):
+        _setup_happy_path(mock_mt5)
+        mock_mt5.positions_get.return_value = (
+            _make_mock_position(type=ORDER_TYPE_BUY),
+        )
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_send.return_value = _make_mock_order_result(
+            retcode=10004, comment="Requote",
+        )
+
+        executor = OrderExecutor(_make_connected_mock())
+        result = executor.close_position(100001)
+
+        assert result.success is False
+        assert result.retcode == 10004
+        assert mock_mt5.order_send.call_count == 4
+
+    def test_price_uses_correct_direction_on_refresh(self, mock_mt5, mock_time):
+        """Closing a BUY position uses bid; verify the refreshed price is bid."""
+        _setup_happy_path(mock_mt5)
+        mock_mt5.positions_get.return_value = (
+            _make_mock_position(type=ORDER_TYPE_BUY),
+        )
+        mock_mt5.symbol_info_tick.side_effect = [
+            _make_mock_tick(bid=1.10000, ask=1.10050),  # initial
+            _make_mock_tick(bid=1.10100, ask=1.10150),  # retry refresh
+        ]
+        mock_mt5.order_send.side_effect = [
+            _make_mock_order_result(retcode=10004),
+            _make_mock_order_result(retcode=TRADE_RETCODE_DONE),
+        ]
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.close_position(100001)
+
+        # Closing a BUY = sell at bid, refreshed bid is 1.10100
+        second_request = mock_mt5.order_send.call_args_list[1][0][0]
+        assert second_request["price"] == 1.10100
+
+    def test_close_sell_price_refreshed_with_ask(self, mock_mt5, mock_time):
+        """Closing a SELL position uses ask; verify refreshed price is ask."""
+        _setup_happy_path(mock_mt5)
+        mock_mt5.positions_get.return_value = (
+            _make_mock_position(type=ORDER_TYPE_SELL),
+        )
+        mock_mt5.symbol_info_tick.side_effect = [
+            _make_mock_tick(bid=1.10000, ask=1.10050),  # initial
+            _make_mock_tick(bid=1.10100, ask=1.10150),  # retry refresh
+        ]
+        mock_mt5.order_send.side_effect = [
+            _make_mock_order_result(retcode=10004),
+            _make_mock_order_result(retcode=TRADE_RETCODE_DONE),
+        ]
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.close_position(100001)
+
+        # Closing a SELL = buy at ask, refreshed ask is 1.10150
+        second_request = mock_mt5.order_send.call_args_list[1][0][0]
+        assert second_request["price"] == 1.10150

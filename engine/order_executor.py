@@ -2,15 +2,16 @@
 Market order execution via the MT5 terminal.
 
 Places BUY/SELL market orders and closes open positions, returning
-frozen dataclasses with the outcome.  Designed as the minimal
-execution layer — no pending orders, no pre-validation, no retry
-logic.
+frozen dataclasses with the outcome.  Includes dynamic fill-mode
+detection, order_check() pre-validation, and retry with exponential
+backoff on transient failures.
 
 The executor does NOT own the MT5 connection lifecycle — the caller
 connects first, the executor just sends orders.
 """
 
 import logging
+import time
 from dataclasses import dataclass
 
 import MetaTrader5 as mt5
@@ -32,12 +33,54 @@ ORDER_TYPE_MAP = {"BUY": 0, "SELL": 1}
 ORDER_TYPE_LABELS = {0: "BUY", 1: "SELL"}
 OPPOSITE_TYPE = {0: 1, 1: 0}
 
+ORDER_FILLING_FOK = 0
 ORDER_FILLING_IOC = 1
+FILLING_FLAG_FOK = 1   # bit 0 in symbol_info().filling_mode
+FILLING_FLAG_IOC = 2   # bit 1 in symbol_info().filling_mode
+
 ORDER_TIME_GTC = 0
 TRADE_RETCODE_DONE = 10009
+ORDER_CHECK_RETCODE_OK = 0
+
+RETRYABLE_RETCODES = {10004, 10006, 10012, 10013}
+RETRY_BASE_DELAY = 0.5
 
 DEFAULT_DEVIATION = 20
 DEFAULT_MAGIC = 100000
+
+
+# ---------------------------------------------------------------------------
+# Exceptions
+# ---------------------------------------------------------------------------
+
+class OrderPreCheckError(RuntimeError):
+    """order_check() rejected the request before it reached the server."""
+
+    def __init__(self, retcode: int, comment: str):
+        self.retcode = retcode
+        self.comment = comment
+        super().__init__(
+            f"order_check failed: retcode={retcode}, comment='{comment}'"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Filling-mode detection (pure function — no MT5 dependency)
+# ---------------------------------------------------------------------------
+
+def _detect_filling_mode(filling_mode_flags: int) -> int:
+    """Pick the best fill policy from the symbol's filling_mode bitmask.
+
+    Prefers IOC (bit 1) over FOK (bit 0).  Raises RuntimeError if
+    neither is supported.
+    """
+    if filling_mode_flags & FILLING_FLAG_IOC:
+        return ORDER_FILLING_IOC
+    if filling_mode_flags & FILLING_FLAG_FOK:
+        return ORDER_FILLING_FOK
+    raise RuntimeError(
+        f"Symbol supports neither IOC nor FOK (filling_mode={filling_mode_flags})"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -79,6 +122,61 @@ class OrderExecutor:
                 "MT5 is not connected — connect before executing orders"
             )
 
+    def _get_filling_mode(self, symbol: str) -> int:
+        """Return the best filling mode for *symbol* via symbol_info()."""
+        info = mt5.symbol_info(symbol)
+        if info is None:
+            raise RuntimeError(
+                f"mt5.symbol_info('{symbol}') returned None: "
+                f"{mt5.last_error()}"
+            )
+        return _detect_filling_mode(info.filling_mode)
+
+    def _send_order(self, request, max_retries, refresh_price_fn):
+        """Check, send, and optionally retry an order request.
+
+        Returns the raw ``mt5.order_send()`` result on success or after
+        retries are exhausted.  Raises on pre-check failure or if the
+        MT5 bridge returns None.
+        """
+        for attempt in range(max_retries + 1):
+            # --- Pre-check ---
+            check = mt5.order_check(request)
+            if check is None:
+                raise RuntimeError(
+                    f"mt5.order_check() returned None: {mt5.last_error()}"
+                )
+            if check.retcode != ORDER_CHECK_RETCODE_OK:
+                raise OrderPreCheckError(check.retcode, check.comment)
+
+            # --- Send ---
+            result = mt5.order_send(request)
+            if result is None:
+                raise RuntimeError(
+                    f"mt5.order_send() returned None: {mt5.last_error()}"
+                )
+
+            if result.retcode == TRADE_RETCODE_DONE:
+                return result
+
+            # --- Retry? ---
+            retries_left = max_retries - attempt
+            if result.retcode in RETRYABLE_RETCODES and retries_left > 0:
+                delay = RETRY_BASE_DELAY * (2 ** attempt)
+                logger.warning(
+                    "Retryable failure retcode=%d, retrying in %.1fs "
+                    "(%d left)",
+                    result.retcode, delay, retries_left,
+                )
+                time.sleep(delay)
+                request["price"] = refresh_price_fn()
+                continue
+
+            # Non-retryable or retries exhausted
+            return result
+
+        return result  # pragma: no cover — loop always returns
+
     def open_market_order(
         self,
         symbol: str,
@@ -87,6 +185,7 @@ class OrderExecutor:
         deviation: int = DEFAULT_DEVIATION,
         magic: int = DEFAULT_MAGIC,
         comment: str = "",
+        max_retries: int = 3,
     ) -> OrderResult:
         """Place a market BUY or SELL order.
 
@@ -97,6 +196,7 @@ class OrderExecutor:
             deviation: Max slippage in points.
             magic: Expert advisor identifier.
             comment: Free-text order comment.
+            max_retries: Retry count on transient failures (default 3).
 
         Returns:
             OrderResult with success flag and fill details.
@@ -104,7 +204,9 @@ class OrderExecutor:
         Raises:
             ValueError: Bad symbol, order_type, or volume.
             ConnectionError: MT5 not connected.
-            RuntimeError: MT5 returned None for tick or order_send.
+            RuntimeError: MT5 returned None for tick, symbol_info, or
+                order_send.
+            OrderPreCheckError: order_check() rejected the request.
         """
         # --- Validate inputs ---
         if not symbol or not symbol.strip():
@@ -121,6 +223,9 @@ class OrderExecutor:
 
         self._ensure_connected()
 
+        # --- Detect filling mode ---
+        filling_mode = self._get_filling_mode(symbol)
+
         # --- Get current price ---
         type_int = ORDER_TYPE_MAP[order_type_upper]
         tick = mt5.symbol_info_tick(symbol)
@@ -132,7 +237,7 @@ class OrderExecutor:
 
         price = tick.ask if type_int == ORDER_TYPE_BUY else tick.bid
 
-        # --- Build and send request ---
+        # --- Build request ---
         request = {
             "action": TRADE_ACTION_DEAL,
             "symbol": symbol,
@@ -143,7 +248,7 @@ class OrderExecutor:
             "magic": magic,
             "comment": comment,
             "type_time": ORDER_TIME_GTC,
-            "type_filling": ORDER_FILLING_IOC,
+            "type_filling": filling_mode,
         }
 
         logger.info(
@@ -151,11 +256,18 @@ class OrderExecutor:
             order_type_upper, symbol, volume, price, deviation, magic,
         )
 
-        result = mt5.order_send(request)
-        if result is None:
-            raise RuntimeError(
-                f"mt5.order_send() returned None: {mt5.last_error()}"
-            )
+        # --- Price refresh closure for retries ---
+        def refresh_price():
+            t = mt5.symbol_info_tick(symbol)
+            if t is None:
+                raise RuntimeError(
+                    f"mt5.symbol_info_tick('{symbol}') returned None: "
+                    f"{mt5.last_error()}"
+                )
+            return t.ask if type_int == ORDER_TYPE_BUY else t.bid
+
+        # --- Check, send, retry ---
+        result = self._send_order(request, max_retries, refresh_price)
 
         # --- Build outcome ---
         order_result = OrderResult(
@@ -193,6 +305,7 @@ class OrderExecutor:
         deviation: int = DEFAULT_DEVIATION,
         magic: int = DEFAULT_MAGIC,
         comment: str = "",
+        max_retries: int = 3,
     ) -> OrderResult:
         """Close an open position by ticket number.
 
@@ -203,6 +316,7 @@ class OrderExecutor:
             deviation: Max slippage in points.
             magic: Expert advisor identifier.
             comment: Free-text order comment.
+            max_retries: Retry count on transient failures (default 3).
 
         Returns:
             OrderResult with success flag and fill details.
@@ -210,7 +324,9 @@ class OrderExecutor:
         Raises:
             ValueError: Bad ticket or position not found.
             ConnectionError: MT5 not connected.
-            RuntimeError: MT5 returned None for tick or order_send.
+            RuntimeError: MT5 returned None for tick, symbol_info, or
+                order_send.
+            OrderPreCheckError: order_check() rejected the request.
         """
         # --- Validate inputs ---
         if not isinstance(ticket, int) or ticket <= 0:
@@ -229,6 +345,9 @@ class OrderExecutor:
         pos_label = ORDER_TYPE_LABELS[pos_type]
         close_label = ORDER_TYPE_LABELS[close_type]
 
+        # --- Detect filling mode ---
+        filling_mode = self._get_filling_mode(position.symbol)
+
         # --- Get current price ---
         tick = mt5.symbol_info_tick(position.symbol)
         if tick is None:
@@ -240,7 +359,7 @@ class OrderExecutor:
         # Closing a BUY means selling at bid; closing a SELL means buying at ask
         price = tick.bid if pos_type == ORDER_TYPE_BUY else tick.ask
 
-        # --- Build and send request ---
+        # --- Build request ---
         request = {
             "action": TRADE_ACTION_DEAL,
             "symbol": position.symbol,
@@ -251,7 +370,7 @@ class OrderExecutor:
             "magic": magic,
             "comment": comment,
             "type_time": ORDER_TIME_GTC,
-            "type_filling": ORDER_FILLING_IOC,
+            "type_filling": filling_mode,
             "position": ticket,
         }
 
@@ -261,11 +380,18 @@ class OrderExecutor:
             close_label, price,
         )
 
-        result = mt5.order_send(request)
-        if result is None:
-            raise RuntimeError(
-                f"mt5.order_send() returned None: {mt5.last_error()}"
-            )
+        # --- Price refresh closure for retries ---
+        def refresh_price():
+            t = mt5.symbol_info_tick(position.symbol)
+            if t is None:
+                raise RuntimeError(
+                    f"mt5.symbol_info_tick('{position.symbol}') returned None: "
+                    f"{mt5.last_error()}"
+                )
+            return t.bid if pos_type == ORDER_TYPE_BUY else t.ask
+
+        # --- Check, send, retry ---
+        result = self._send_order(request, max_retries, refresh_price)
 
         # --- Build outcome ---
         order_result = OrderResult(
