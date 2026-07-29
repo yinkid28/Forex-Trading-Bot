@@ -1,0 +1,12 @@
+risk_guard:
+  max_position_size: 0.10
+  max_daily_loss: 100.0
+  max_open_trades: 3
+
+strategy:
+  name: ma_crossover
+  fast_period: 20
+  slow_period: 50
+  timeframe: H1
+  symbols:
+    - EURUSD
