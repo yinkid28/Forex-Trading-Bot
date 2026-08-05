@@ -8,5 +8,6 @@ strategy:
   fast_period: 20
   slow_period: 50
   timeframe: H1
+  volume: 0.01
   symbols:
     - EURUSD
