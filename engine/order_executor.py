@@ -186,6 +186,8 @@ class OrderExecutor:
         magic: int = DEFAULT_MAGIC,
         comment: str = "",
         max_retries: int = 3,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
     ) -> OrderResult:
         """Place a market BUY or SELL order.
 
@@ -197,12 +199,17 @@ class OrderExecutor:
             magic: Expert advisor identifier.
             comment: Free-text order comment.
             max_retries: Retry count on transient failures (default 3).
+            stop_loss: Price distance for stop-loss (e.g. 0.0050).
+                None disables. Must be > 0 if set.
+            take_profit: Price distance for take-profit (e.g. 0.0100).
+                None disables. Must be > 0 if set.
 
         Returns:
             OrderResult with success flag and fill details.
 
         Raises:
-            ValueError: Bad symbol, order_type, or volume.
+            ValueError: Bad symbol, order_type, volume, stop_loss,
+                or take_profit.
             ConnectionError: MT5 not connected.
             RuntimeError: MT5 returned None for tick, symbol_info, or
                 order_send.
@@ -221,6 +228,11 @@ class OrderExecutor:
         if volume <= 0:
             raise ValueError(f"volume must be > 0, got {volume}")
 
+        if stop_loss is not None and stop_loss <= 0:
+            raise ValueError(f"stop_loss must be > 0, got {stop_loss}")
+        if take_profit is not None and take_profit <= 0:
+            raise ValueError(f"take_profit must be > 0, got {take_profit}")
+
         self._ensure_connected()
 
         # --- Detect filling mode ---
@@ -237,6 +249,14 @@ class OrderExecutor:
 
         price = tick.ask if type_int == ORDER_TYPE_BUY else tick.bid
 
+        # --- Compute SL/TP absolute prices ---
+        sl_price = 0.0
+        tp_price = 0.0
+        if stop_loss is not None:
+            sl_price = (price - stop_loss) if type_int == ORDER_TYPE_BUY else (price + stop_loss)
+        if take_profit is not None:
+            tp_price = (price + take_profit) if type_int == ORDER_TYPE_BUY else (price - take_profit)
+
         # --- Build request ---
         request = {
             "action": TRADE_ACTION_DEAL,
@@ -250,10 +270,17 @@ class OrderExecutor:
             "type_time": ORDER_TIME_GTC,
             "type_filling": filling_mode,
         }
+        if sl_price != 0.0:
+            request["sl"] = sl_price
+        if tp_price != 0.0:
+            request["tp"] = tp_price
 
+        sl_str = f", SL={sl_price:.5f}" if sl_price != 0.0 else ""
+        tp_str = f", TP={tp_price:.5f}" if tp_price != 0.0 else ""
         logger.info(
-            "Sending %s %s %.2f lots @ %.5f (deviation=%d, magic=%d)",
+            "Sending %s %s %.2f lots @ %.5f (deviation=%d, magic=%d%s%s)",
             order_type_upper, symbol, volume, price, deviation, magic,
+            sl_str, tp_str,
         )
 
         # --- Price refresh closure for retries ---
@@ -264,7 +291,13 @@ class OrderExecutor:
                     f"mt5.symbol_info_tick('{symbol}') returned None: "
                     f"{mt5.last_error()}"
                 )
-            return t.ask if type_int == ORDER_TYPE_BUY else t.bid
+            new_price = t.ask if type_int == ORDER_TYPE_BUY else t.bid
+            # Recalculate SL/TP for the refreshed price
+            if stop_loss is not None:
+                request["sl"] = (new_price - stop_loss) if type_int == ORDER_TYPE_BUY else (new_price + stop_loss)
+            if take_profit is not None:
+                request["tp"] = (new_price + take_profit) if type_int == ORDER_TYPE_BUY else (new_price - take_profit)
+            return new_price
 
         # --- Check, send, retry ---
         result = self._send_order(request, max_retries, refresh_price)

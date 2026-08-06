@@ -394,3 +394,79 @@ class TestVolume:
         risk_guard.open_market_order.assert_called_once_with(
             "EURUSD", "BUY", 0.05,
         )
+
+
+# ---------------------------------------------------------------------------
+# TestSLTPPassthrough
+# ---------------------------------------------------------------------------
+
+class TestSLTPPassthrough:
+    """SL/TP distances forwarded as kwargs to open_market_order."""
+
+    def test_sl_tp_passed_to_open(self, risk_guard, trade_store):
+        """Both distances forwarded as kwargs."""
+        exec_sltp = SignalExecutor(
+            risk_guard, trade_store, "EURUSD", 0.01,
+            stop_loss=0.0050, take_profit=0.0100,
+        )
+        risk_guard.open_market_order.return_value = _make_order_result(
+            True, order_type=0,
+        )
+
+        exec_sltp.execute(_make_signal("BUY"))
+
+        risk_guard.open_market_order.assert_called_once_with(
+            "EURUSD", "BUY", 0.01,
+            stop_loss=0.0050, take_profit=0.0100,
+        )
+
+    def test_no_sl_tp_no_extra_kwargs(self, executor, risk_guard):
+        """Without SL/TP, no extra kwargs passed (backward compat)."""
+        risk_guard.open_market_order.return_value = _make_order_result(
+            True, order_type=0,
+        )
+
+        executor.execute(_make_signal("BUY"))
+
+        risk_guard.open_market_order.assert_called_once_with(
+            "EURUSD", "BUY", 0.01,
+        )
+
+    def test_only_sl_passed(self, risk_guard, trade_store):
+        """Only stop_loss configured — only stop_loss in kwargs."""
+        exec_sl = SignalExecutor(
+            risk_guard, trade_store, "EURUSD", 0.01,
+            stop_loss=0.0030,
+        )
+        risk_guard.open_market_order.return_value = _make_order_result(
+            True, order_type=0,
+        )
+
+        exec_sl.execute(_make_signal("BUY"))
+
+        risk_guard.open_market_order.assert_called_once_with(
+            "EURUSD", "BUY", 0.01,
+            stop_loss=0.0030,
+        )
+
+    def test_reversal_passes_sl_tp(self, risk_guard, trade_store):
+        """On reversal, the new open still gets SL/TP kwargs."""
+        _insert_open_trade(trade_store, order_type=1, ticket=500)
+        exec_sltp = SignalExecutor(
+            risk_guard, trade_store, "EURUSD", 0.01,
+            stop_loss=0.0050, take_profit=0.0100,
+        )
+
+        risk_guard.close_position.return_value = _make_order_result(
+            True, ticket=500,
+        )
+        risk_guard.open_market_order.return_value = _make_order_result(
+            True, order_type=0, ticket=1001,
+        )
+
+        exec_sltp.execute(_make_signal("BUY"))
+
+        risk_guard.open_market_order.assert_called_once_with(
+            "EURUSD", "BUY", 0.01,
+            stop_loss=0.0050, take_profit=0.0100,
+        )

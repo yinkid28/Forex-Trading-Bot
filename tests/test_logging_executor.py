@@ -205,3 +205,55 @@ class TestLoggingClosePosition:
 
         assert returned is result
         assert "Failed to log close" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# SL/TP recording
+# ---------------------------------------------------------------------------
+
+class TestLoggingSLTPRecording:
+    def test_buy_sl_tp_recorded(self, store):
+        """BUY with SL/TP distances records correct absolute prices."""
+        result = _make_order_result(
+            success=True, order_ticket=77777, order_type=0, price=1.10000,
+        )
+        mock_exec = _make_mock_executor(open_result=result)
+
+        logging_exec = LoggingOrderExecutor(mock_exec, store)
+        logging_exec.open_market_order(
+            "EURUSD", "BUY", 0.01,
+            stop_loss=0.0050, take_profit=0.0100,
+        )
+
+        trade = store.get_trade(77777)
+        assert trade.sl == pytest.approx(1.09500)   # 1.10000 - 0.0050
+        assert trade.tp == pytest.approx(1.11000)   # 1.10000 + 0.0100
+
+    def test_sell_sl_tp_recorded(self, store):
+        """SELL with SL/TP records SL above entry, TP below."""
+        result = _make_order_result(
+            success=True, order_ticket=88888, order_type=1, price=1.10000,
+        )
+        mock_exec = _make_mock_executor(open_result=result)
+
+        logging_exec = LoggingOrderExecutor(mock_exec, store)
+        logging_exec.open_market_order(
+            "EURUSD", "SELL", 0.01,
+            stop_loss=0.0050, take_profit=0.0100,
+        )
+
+        trade = store.get_trade(88888)
+        assert trade.sl == pytest.approx(1.10500)   # 1.10000 + 0.0050
+        assert trade.tp == pytest.approx(1.09000)   # 1.10000 - 0.0100
+
+    def test_no_sl_tp_records_zero(self, store):
+        """Without SL/TP kwargs, trade log records 0.0."""
+        result = _make_order_result(success=True, order_ticket=99999)
+        mock_exec = _make_mock_executor(open_result=result)
+
+        logging_exec = LoggingOrderExecutor(mock_exec, store)
+        logging_exec.open_market_order("EURUSD", "BUY", 0.01)
+
+        trade = store.get_trade(99999)
+        assert trade.sl == 0.0
+        assert trade.tp == 0.0

@@ -49,11 +49,15 @@ class SignalExecutor:
     """
 
     def __init__(self, risk_guard: RiskGuard, trade_store: TradeStore,
-                 symbol: str, volume: float):
+                 symbol: str, volume: float,
+                 stop_loss: float | None = None,
+                 take_profit: float | None = None):
         self._risk_guard = risk_guard
         self._trade_store = trade_store
         self._symbol = symbol
         self._volume = volume
+        self._stop_loss = stop_loss
+        self._take_profit = take_profit
 
     def _get_open_position(self) -> Optional[TradeRecord]:
         """Return the open position for this symbol, or None.
@@ -147,8 +151,14 @@ class SignalExecutor:
                 )
 
         # Open new position
+        sl_tp_kwargs: dict = {}
+        if self._stop_loss is not None:
+            sl_tp_kwargs["stop_loss"] = self._stop_loss
+        if self._take_profit is not None:
+            sl_tp_kwargs["take_profit"] = self._take_profit
+
         open_result = self._risk_guard.open_market_order(
-            self._symbol, sig, self._volume,
+            self._symbol, sig, self._volume, **sl_tp_kwargs,
         )
 
         if not open_result.success:

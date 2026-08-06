@@ -131,11 +131,16 @@ class TradingBot:
         timeframe = strat_cfg.get("timeframe", "H1")
         volume = strat_cfg.get("volume", 0.01)
         symbols = strat_cfg.get("symbols", ["EURUSD"])
+        stop_loss = strat_cfg.get("stop_loss")
+        take_profit = strat_cfg.get("take_profit")
 
         symbol_contexts = []
         for sym in symbols:
             runner = SignalRunner(candle_store, strategy, sym, timeframe)
-            executor = SignalExecutor(risk_guard, trade_store, sym, volume)
+            executor = SignalExecutor(
+                risk_guard, trade_store, sym, volume,
+                stop_loss=stop_loss, take_profit=take_profit,
+            )
             symbol_contexts.append(SymbolContext(
                 symbol=sym,
                 timeframe=timeframe,

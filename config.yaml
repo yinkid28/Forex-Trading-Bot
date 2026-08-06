@@ -9,5 +9,7 @@ strategy:
   slow_period: 50
   timeframe: H1
   volume: 0.01
+  stop_loss: 0.0050
+  take_profit: 0.0100
   symbols:
     - EURUSD

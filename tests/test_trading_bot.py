@@ -541,3 +541,105 @@ class TestErrorIsolation:
 
         # Should not raise
         bot._tick()
+
+
+# ---------------------------------------------------------------------------
+# TestSLTPConfigWiring
+# ---------------------------------------------------------------------------
+
+class TestSLTPConfigWiring:
+    """SL/TP values from config reach SignalExecutor."""
+
+    @patch("trading_bot.SignalExecutor")
+    @patch("trading_bot.SignalRunner")
+    @patch("trading_bot.MACrossoverStrategy")
+    @patch("trading_bot.RiskGuard")
+    @patch("trading_bot.LoggingOrderExecutor")
+    @patch("trading_bot.OrderExecutor")
+    @patch("trading_bot.Reconciler")
+    @patch("trading_bot.AccountStateReader")
+    @patch("trading_bot.TradeStore")
+    @patch("trading_bot.CandleStore")
+    @patch("trading_bot.MT5Connection")
+    @patch("trading_bot.load_config")
+    def test_sl_tp_from_config(
+        self, mock_config, mock_mt5, mock_cs, mock_ts, mock_asr,
+        mock_reconciler, mock_oe, mock_le, mock_rg, mock_strat,
+        mock_runner, mock_executor,
+    ):
+        """Config with stop_loss/take_profit passes them to SignalExecutor."""
+        mock_config.return_value = {
+            "risk_guard": {
+                "max_position_size": 0.10,
+                "max_daily_loss": 100.0,
+                "max_open_trades": 3,
+            },
+            "strategy": {
+                "name": "ma_crossover",
+                "fast_period": 20,
+                "slow_period": 50,
+                "timeframe": "H1",
+                "volume": 0.01,
+                "stop_loss": 0.0050,
+                "take_profit": 0.0100,
+                "symbols": ["EURUSD"],
+            },
+        }
+        mock_mt5.return_value.connect.return_value = True
+
+        TradingBot.from_config("test.yaml")
+
+        mock_executor.assert_called_once_with(
+            mock_rg.return_value,
+            mock_ts.return_value,
+            "EURUSD",
+            0.01,
+            stop_loss=0.0050,
+            take_profit=0.0100,
+        )
+
+    @patch("trading_bot.SignalExecutor")
+    @patch("trading_bot.SignalRunner")
+    @patch("trading_bot.MACrossoverStrategy")
+    @patch("trading_bot.RiskGuard")
+    @patch("trading_bot.LoggingOrderExecutor")
+    @patch("trading_bot.OrderExecutor")
+    @patch("trading_bot.Reconciler")
+    @patch("trading_bot.AccountStateReader")
+    @patch("trading_bot.TradeStore")
+    @patch("trading_bot.CandleStore")
+    @patch("trading_bot.MT5Connection")
+    @patch("trading_bot.load_config")
+    def test_no_sl_tp_in_config_passes_none(
+        self, mock_config, mock_mt5, mock_cs, mock_ts, mock_asr,
+        mock_reconciler, mock_oe, mock_le, mock_rg, mock_strat,
+        mock_runner, mock_executor,
+    ):
+        """Config without stop_loss/take_profit passes None."""
+        mock_config.return_value = {
+            "risk_guard": {
+                "max_position_size": 0.10,
+                "max_daily_loss": 100.0,
+                "max_open_trades": 3,
+            },
+            "strategy": {
+                "name": "ma_crossover",
+                "fast_period": 20,
+                "slow_period": 50,
+                "timeframe": "H1",
+                "volume": 0.01,
+                "symbols": ["EURUSD"],
+            },
+        }
+        mock_mt5.return_value.connect.return_value = True
+
+        TradingBot.from_config("test.yaml")
+
+        mock_executor.assert_called_once_with(
+            mock_rg.return_value,
+            mock_ts.return_value,
+            "EURUSD",
+            0.01,
+            stop_loss=None,
+            take_profit=None,
+        )

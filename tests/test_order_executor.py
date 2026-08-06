@@ -1049,3 +1049,127 @@ class TestRetryClosePosition:
         # Closing a SELL = buy at ask, refreshed ask is 1.10150
         second_request = mock_mt5.order_send.call_args_list[1][0][0]
         assert second_request["price"] == 1.10150
+
+
+# ---------------------------------------------------------------------------
+# SL/TP on open_market_order
+# ---------------------------------------------------------------------------
+
+@patch("engine.order_executor.mt5")
+class TestOpenMarketOrderWithSLTP:
+    """SL/TP distance → absolute prices in MT5 request dict."""
+
+    def test_buy_sl_tp_in_request(self, mock_mt5):
+        """BUY: SL = ask - distance, TP = ask + distance."""
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick(ask=1.10000)
+        mock_mt5.order_send.return_value = _make_mock_order_result(price=1.10000)
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.open_market_order(
+            "EURUSD", "BUY", 0.01,
+            stop_loss=0.0050, take_profit=0.0100,
+        )
+
+        request = mock_mt5.order_send.call_args[0][0]
+        assert request["sl"] == pytest.approx(1.09500)
+        assert request["tp"] == pytest.approx(1.11000)
+
+    def test_sell_sl_tp_in_request(self, mock_mt5):
+        """SELL: SL = bid + distance, TP = bid - distance."""
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick(bid=1.10000)
+        mock_mt5.order_send.return_value = _make_mock_order_result(price=1.10000)
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.open_market_order(
+            "EURUSD", "SELL", 0.01,
+            stop_loss=0.0050, take_profit=0.0100,
+        )
+
+        request = mock_mt5.order_send.call_args[0][0]
+        assert request["sl"] == pytest.approx(1.10500)
+        assert request["tp"] == pytest.approx(1.09000)
+
+    def test_no_sl_tp_omitted_from_request(self, mock_mt5):
+        """When no SL/TP specified, keys should not be in request."""
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick()
+        mock_mt5.order_send.return_value = _make_mock_order_result()
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.open_market_order("EURUSD", "BUY", 0.01)
+
+        request = mock_mt5.order_send.call_args[0][0]
+        assert "sl" not in request
+        assert "tp" not in request
+
+    def test_only_sl_no_tp(self, mock_mt5):
+        """SL only — tp key should not be in request."""
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick(ask=1.10000)
+        mock_mt5.order_send.return_value = _make_mock_order_result(price=1.10000)
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.open_market_order("EURUSD", "BUY", 0.01, stop_loss=0.0050)
+
+        request = mock_mt5.order_send.call_args[0][0]
+        assert request["sl"] == pytest.approx(1.09500)
+        assert "tp" not in request
+
+    def test_only_tp_no_sl(self, mock_mt5):
+        """TP only — sl key should not be in request."""
+        _setup_happy_path(mock_mt5)
+        mock_mt5.symbol_info_tick.return_value = _make_mock_tick(ask=1.10000)
+        mock_mt5.order_send.return_value = _make_mock_order_result(price=1.10000)
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.open_market_order("EURUSD", "BUY", 0.01, take_profit=0.0100)
+
+        request = mock_mt5.order_send.call_args[0][0]
+        assert "sl" not in request
+        assert request["tp"] == pytest.approx(1.11000)
+
+    @patch("engine.order_executor.time")
+    def test_sl_tp_recalculated_on_retry(self, mock_time, mock_mt5):
+        """On retry with refreshed price, SL/TP should be recalculated."""
+        _setup_happy_path(mock_mt5)
+        # First tick: ask=1.10000, retry tick: ask=1.10100
+        mock_mt5.symbol_info_tick.side_effect = [
+            _make_mock_tick(ask=1.10000),   # initial price
+            _make_mock_tick(ask=1.10100),   # retry price
+        ]
+        mock_mt5.order_send.side_effect = [
+            _make_mock_order_result(retcode=10004),      # retryable failure
+            _make_mock_order_result(retcode=TRADE_RETCODE_DONE, price=1.10100),
+        ]
+
+        executor = OrderExecutor(_make_connected_mock())
+        executor.open_market_order(
+            "EURUSD", "BUY", 0.01,
+            stop_loss=0.0050, take_profit=0.0100,
+        )
+
+        # Check the retried request has recalculated SL/TP
+        second_request = mock_mt5.order_send.call_args_list[1][0][0]
+        assert second_request["price"] == 1.10100
+        assert second_request["sl"] == pytest.approx(1.09600)  # 1.10100 - 0.0050
+        assert second_request["tp"] == pytest.approx(1.11100)  # 1.10100 + 0.0100
+
+    def test_invalid_stop_loss_zero_raises(self, mock_mt5):
+        """stop_loss=0 should raise ValueError."""
+        executor = OrderExecutor(_make_connected_mock())
+        with pytest.raises(ValueError, match="stop_loss must be > 0"):
+            executor.open_market_order("EURUSD", "BUY", 0.01, stop_loss=0)
+
+    def test_invalid_stop_loss_negative_raises(self, mock_mt5):
+        """Negative stop_loss should raise ValueError."""
+        executor = OrderExecutor(_make_connected_mock())
+        with pytest.raises(ValueError, match="stop_loss must be > 0"):
+            executor.open_market_order("EURUSD", "BUY", 0.01, stop_loss=-0.005)
+
+    def test_invalid_take_profit_raises(self, mock_mt5):
+        """Negative take_profit should raise ValueError."""
+        executor = OrderExecutor(_make_connected_mock())
+        with pytest.raises(ValueError, match="take_profit must be > 0"):
+            executor.open_market_order("EURUSD", "BUY", 0.01, take_profit=-1)

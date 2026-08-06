@@ -9,7 +9,7 @@ it on next startup.
 import logging
 from datetime import datetime, timezone
 
-from engine.order_executor import OrderExecutor, OrderResult
+from engine.order_executor import ORDER_TYPE_BUY, OrderExecutor, OrderResult
 from engine.trade_store import TradeStore
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,16 @@ class LoggingOrderExecutor:
         )
 
         if result.success:
+            # Compute absolute SL/TP from fill price and distances
+            sl_dist = kwargs.get("stop_loss")
+            tp_dist = kwargs.get("take_profit")
+            sl_price = 0.0
+            tp_price = 0.0
+            if sl_dist is not None and sl_dist > 0:
+                sl_price = (result.price - sl_dist) if result.order_type == ORDER_TYPE_BUY else (result.price + sl_dist)
+            if tp_dist is not None and tp_dist > 0:
+                tp_price = (result.price + tp_dist) if result.order_type == ORDER_TYPE_BUY else (result.price - tp_dist)
+
             try:
                 self._trade_store.record_open(
                     ticket=result.order_ticket,
@@ -47,6 +57,8 @@ class LoggingOrderExecutor:
                     open_deal_ticket=result.deal_ticket,
                     magic=kwargs.get("magic", 0),
                     comment=kwargs.get("comment", ""),
+                    sl=sl_price,
+                    tp=tp_price,
                 )
             except Exception:
                 logger.error(
