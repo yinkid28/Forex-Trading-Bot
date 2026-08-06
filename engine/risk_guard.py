@@ -10,6 +10,7 @@ Close operations always pass through — reducing exposure is never blocked.
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 from engine.account_state import AccountStateReader
@@ -27,6 +28,9 @@ MAX_POSITION_SIZE = 0.10   # lots — absolute cap per single trade
 MAX_DAILY_LOSS = 100.0     # account currency — max equity drawdown per day
 MAX_OPEN_TRADES = 3        # maximum concurrent open positions
 RISK_GUARD_RETCODE = -1    # sentinel retcode for "blocked by risk guard"
+
+# Default kill switch file — project root, same pattern as trade_store.py
+_DEFAULT_KILL_FILE = Path(__file__).resolve().parent.parent / "kill.switch"
 
 
 # ---------------------------------------------------------------------------
@@ -68,14 +72,21 @@ class KillSwitch:
     """Emergency stop — flattens all positions and blocks new trades.
 
     The flag is sticky: once activated, it stays on until explicitly reset.
-    On bot restart, the flag resets to False (no persistence).
+    State is persisted to a file so it survives restarts.
     """
 
     def __init__(self, executor: LoggingOrderExecutor,
-                 state_reader: AccountStateReader):
+                 state_reader: AccountStateReader,
+                 kill_file: Path | None = None):
         self._executor = executor
         self._state_reader = state_reader
-        self._killed = False
+        self._kill_file = kill_file or _DEFAULT_KILL_FILE
+        self._killed = self._kill_file.exists()
+        if self._killed:
+            logger.critical(
+                "Kill switch file found on startup (%s) — staying killed",
+                self._kill_file,
+            )
 
     @property
     def is_killed(self) -> bool:
@@ -88,6 +99,12 @@ class KillSwitch:
         Continues closing even if some positions fail.
         """
         self._killed = True
+        try:
+            self._kill_file.write_text(
+                f"activated: {datetime.now(timezone.utc).isoformat()}\n"
+            )
+        except OSError:
+            logger.exception("Failed to write kill switch file %s", self._kill_file)
         logger.critical("KILL SWITCH ACTIVATED — flattening all positions")
 
         try:
@@ -173,8 +190,9 @@ class KillSwitch:
 
     def reset(self) -> None:
         """Clear the kill flag. Operator must explicitly decide the crisis is over."""
-        logger.warning("Kill switch RESET — new trades allowed again")
+        self._kill_file.unlink(missing_ok=True)
         self._killed = False
+        logger.warning("Kill switch RESET — new trades allowed again")
 
 
 # ---------------------------------------------------------------------------
@@ -197,13 +215,14 @@ class RiskGuard:
                  state_reader: AccountStateReader,
                  max_position_size: float = MAX_POSITION_SIZE,
                  max_daily_loss: float = MAX_DAILY_LOSS,
-                 max_open_trades: int = MAX_OPEN_TRADES):
+                 max_open_trades: int = MAX_OPEN_TRADES,
+                 kill_file: Path | None = None):
         self._executor = executor
         self._state_reader = state_reader
         self._max_position_size = max_position_size
         self._max_daily_loss = max_daily_loss
         self._max_open_trades = max_open_trades
-        self._kill_switch = KillSwitch(executor, state_reader)
+        self._kill_switch = KillSwitch(executor, state_reader, kill_file=kill_file)
 
         # Daily loss baseline — current equity, not persisted
         account = state_reader.get_account_info()

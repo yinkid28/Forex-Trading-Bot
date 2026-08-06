@@ -57,14 +57,22 @@
 
 ---
 
-## Brief Phase 4 — Paper Trading (NOT STARTED)
+## Brief Phase 4 — Paper Trading (IN PROGRESS)
 
 **Goal:** Run the full bot live on demo, unattended, for several weeks. Compare live results vs backtest.
 
-- Wire `TradingBot` to run continuously against demo account
-- Monitor for weekend gaps, news spikes, reconnection failures
-- Log and compare P&L against backtest expectations
-- Kill switch always within reach
+| Step | What was built |
+|------|----------------|
+| Persistent kill switch | `KillSwitch` persists state to file — survives restarts. Reads on startup, writes on activate, deletes on reset. |
+| Reconnection circuit breaker | Tracks consecutive MT5 connection failures. Activates kill switch at configurable threshold (default 5). |
+| Status logging | Tick counter, heartbeat every tick, richer status summary every 12 ticks with open positions, trade count, kill switch status. |
+| Stale candle detection | Warns when latest candle is older than 2× the expected timeframe interval. Timeframe-to-seconds lookup table. |
+| Session summary | Logs duration, tick count, trades opened/closed, realized P&L, and kill switch status on shutdown. |
+| Live performance report | `live_report.py` CLI — reads TradeStore, converts closed trades to SimulatedTrades (recomputing profit from prices), produces same report as backtester. |
+
+**Key files:** `engine/risk_guard.py`, `trading_bot.py`, `live_report.py`, `config.yaml`
+
+**Remaining:** Run bot on demo for weeks, monitor, compare live vs backtest results.
 
 ---
 
@@ -94,8 +102,9 @@
 | Area | Tests | Count |
 |------|-------|-------|
 | Data pipeline | `test_candle_fetcher`, `test_candle_store`, `test_indicators`, `test_scheduler` | ~40 |
-| Trading engine | `test_account_state`, `test_order_executor`, `test_logging_executor`, `test_trade_store`, `test_reconciler`, `test_risk_guard`, `test_kill_switch` | ~180 |
-| Strategy | `test_ma_crossover`, `test_signal_runner`, `test_signal_executor`, `test_trading_bot` | ~80 |
+| Trading engine | `test_account_state`, `test_order_executor`, `test_logging_executor`, `test_trade_store`, `test_reconciler`, `test_risk_guard`, `test_kill_switch` | ~186 |
+| Strategy | `test_ma_crossover`, `test_signal_runner`, `test_signal_executor`, `test_trading_bot` | ~105 |
 | Backtesting | `test_simulator`, `test_report`, `test_backtest_cli`, `test_optimizer`, `test_walk_forward` | ~200 |
 | Visualization | `test_visualization` | 23 |
-| **Total** | | **542** |
+| Live report | `test_live_report` | 10 |
+| **Total** | | **580** |

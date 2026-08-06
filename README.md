@@ -2,9 +2,9 @@
 
 A forex trading application with an in-built bot, built for learning and live trading on a demo account. Connects to MetaTrader 5 via HFM (HFMarketsGlobal-Demo).
 
-## Current Phase: 3 — Strategy & Backtesting (complete)
+## Current Phase: 4 — Paper Trading (in progress)
 
-Data pipeline and trading engine are complete. MA crossover strategy is implemented with a full backtesting suite (simulator, optimizer, walk-forward validation, equity curve visualization, transaction costs, buy-and-hold benchmark). Ready for Phase 4 (paper trading). See `ROADMAP.md` for the full phase breakdown.
+Phases 1-3 are complete. Bot hardening for unattended demo operation is done: persistent kill switch, reconnection circuit breaker, status logging, stale candle detection, session summary, and live performance report. Ready to run on demo for weeks. See `ROADMAP.md` for the full phase breakdown.
 
 ## What Works So Far
 
@@ -23,7 +23,7 @@ Data pipeline and trading engine are complete. MA crossover strategy is implemen
 - [x] State reconciliation (adopt orphan positions, close phantoms on startup)
 - [x] Trade ledger (SQLite-backed trade store with logging executor)
 - [x] Risk guard (max position size, max daily loss, max open trades)
-- [x] Kill switch (flatten all positions, halt trading)
+- [x] Kill switch (flatten all positions, halt trading, persistent across restarts)
 - [x] Live SL/TP order placement (distances threaded through full execution chain)
 
 ### Strategy & Backtesting (Phase 3)
@@ -38,7 +38,15 @@ Data pipeline and trading engine are complete. MA crossover strategy is implemen
 - [x] Transaction costs (spread + commission modeling in backtester)
 - [x] Buy-and-hold benchmark (B&H P&L, return, excess vs strategy in all CLIs + charts)
 
-### 542 passing tests across all modules.
+### Paper Trading Hardening (Phase 4)
+- [x] Persistent kill switch (file-based, survives restarts)
+- [x] Reconnection circuit breaker (auto-kill after N consecutive failures)
+- [x] Status logging (heartbeat every tick, rich summary every 12 ticks)
+- [x] Stale candle detection (warns when data feed appears stalled)
+- [x] Session summary on shutdown (duration, trades, P&L)
+- [x] Live performance report (`python live_report.py` — same metrics as backtester)
+
+### 580 passing tests across all modules.
 
 ## How to Run
 
@@ -71,7 +79,10 @@ python -m backtest.walk_forward --start 2024-01-01 --end 2024-12-31 \
 # 8. Run the live bot (demo account)
 python trading_bot.py --config config.yaml --interval 300
 
-# 9. Run tests
+# 9. Generate performance report from live trades
+python live_report.py [--point-value 100000] [--symbol EURUSD]
+
+# 10. Run tests
 python -m pytest tests/ --ignore=tests/test_scheduler.py -v
 ```
 
@@ -82,6 +93,7 @@ forex-trading-bot/
 ├── config.yaml              # Strategy + risk guard configuration
 ├── config_loader.py         # YAML config loader with validation
 ├── trading_bot.py           # Top-level orchestrator (live trading loop)
+├── live_report.py           # Performance report from live trade ledger
 ├── run_signals.py           # One-shot signal evaluation
 ├── main.py                  # Entry point for candle scheduler
 ├── data/
@@ -110,7 +122,7 @@ forex-trading-bot/
 │   ├── walk_forward.py      # Rolling IS/OOS validation
 │   └── visualization.py     # Equity curves, heatmaps, drawdown charts
 ├── api/                     # FastAPI + Telegram (Phase 5)
-├── tests/                   # 542 tests across 21 test files
+├── tests/                   # 580 tests across 23 test files
 ├── PROJECT_BRIEF.md         # Master context and rules
 ├── ROADMAP.md               # Phase tracking and progress
 ├── .env.example
@@ -135,6 +147,6 @@ forex-trading-bot/
 | 1 — Data Pipeline | Done | MT5 connection, candle fetching, SQLite storage, indicators (RSI/MACD/SMA/ATR), chart plotting, scheduled sync |
 | 2 — Trading Engine | Done | Order execution with defensive handling, state reconciliation, trade ledger, risk guard, kill switch, live SL/TP |
 | 3 — Strategy & Backtesting | Done | MA crossover strategy, backtester, parameter optimizer, SL/TP simulation, walk-forward validation, equity curve visualization, transaction costs (spread + commission), buy-and-hold benchmark. |
-| 4 — Paper Trading | Not Started | Run bot on demo account for weeks, compare live vs backtest |
+| 4 — Paper Trading | In Progress | Persistent kill switch, circuit breaker, status logging, stale detection, session summary, live report CLI. Ready for demo run. |
 | 5 — Dashboard + Telegram | Not Started | React web dashboard, Telegram commands + LLM assistant |
 | 6 — Deployment | Not Started | VPS hosting (Hetzner/DigitalOcean), API key security |

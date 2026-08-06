@@ -12,6 +12,7 @@ import logging
 import signal
 import threading
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from config_loader import load_config
 from data.candle_store import CandleStore
@@ -27,6 +28,15 @@ from strategy.signal_executor import SignalExecutor
 from strategy.signal_runner import SignalRunner
 
 logger = logging.getLogger(__name__)
+
+# Timeframe → expected candle interval in seconds (for stale detection)
+_TIMEFRAME_SECONDS = {
+    "M1": 60, "M5": 300, "M15": 900, "M30": 1800,
+    "H1": 3600, "H4": 14400, "D1": 86400, "W1": 604800,
+}
+
+# Log a richer status summary every N ticks
+_STATUS_INTERVAL = 12
 
 
 @dataclass(frozen=True)
@@ -59,6 +69,8 @@ class TradingBot:
         risk_guard: RiskGuard,
         symbol_contexts: list[SymbolContext],
         config: dict,
+        *,
+        max_reconnect_failures: int = 5,
     ):
         self._connection = connection
         self._candle_store = candle_store
@@ -69,6 +81,9 @@ class TradingBot:
         self._symbol_contexts = symbol_contexts
         self._config = config
         self._stop_event = threading.Event()
+        self._max_reconnect_failures = max_reconnect_failures
+        self._consecutive_connect_failures = 0
+        self._tick_count = 0
 
     @classmethod
     def from_config(cls, config_path: str = "config.yaml") -> "TradingBot":
@@ -121,6 +136,8 @@ class TradingBot:
             max_open_trades=risk_cfg["max_open_trades"],
         )
 
+        max_reconnect_failures = risk_cfg.get("max_reconnect_failures", 5)
+
         # 7. Strategy
         strategy = MACrossoverStrategy(
             fast_period=strat_cfg.get("fast_period", 20),
@@ -157,23 +174,47 @@ class TradingBot:
             risk_guard=risk_guard,
             symbol_contexts=symbol_contexts,
             config=cfg,
+            max_reconnect_failures=max_reconnect_failures,
         )
 
     def _ensure_connected(self) -> bool:
         """Check MT5 connection, reconnecting if needed.
 
         Returns True if connected, False if reconnection failed.
-        Follows the pattern from CandleScheduler._ensure_connected().
+        Tracks consecutive failures and activates the kill switch
+        when the threshold is reached (circuit breaker pattern).
         """
         if self._connection.is_connected:
+            self._consecutive_connect_failures = 0
             return True
 
         logger.warning("MT5 disconnected — attempting reconnect...")
         try:
-            return self._connection.connect()
+            connected = self._connection.connect()
         except Exception:
             logger.exception("MT5 reconnect failed")
-            return False
+            connected = False
+
+        if connected:
+            self._consecutive_connect_failures = 0
+            return True
+
+        self._consecutive_connect_failures += 1
+        logger.error(
+            "MT5 reconnect failed (%d/%d)",
+            self._consecutive_connect_failures,
+            self._max_reconnect_failures,
+        )
+
+        if self._consecutive_connect_failures >= self._max_reconnect_failures:
+            logger.critical(
+                "Circuit breaker tripped — %d consecutive connection failures, "
+                "activating kill switch",
+                self._consecutive_connect_failures,
+            )
+            self._risk_guard.kill_switch.activate()
+
+        return False
 
     def start(self, interval: int = 300) -> None:
         """Run the bot: reconcile, then loop.
@@ -181,6 +222,8 @@ class TradingBot:
         Args:
             interval: Seconds between ticks. Defaults to 300 (5 min).
         """
+        self._session_start = datetime.now(timezone.utc)
+
         # Startup reconciliation — adopts orphaned positions, closes phantoms
         logger.info("Running startup reconciliation...")
         report = self._reconciler.run()
@@ -235,11 +278,20 @@ class TradingBot:
                     ctx.symbol,
                 )
 
+        self._tick_count += 1
+        self._log_heartbeat()
+
+        if self._tick_count % _STATUS_INTERVAL == 0:
+            self._log_status()
+
     def _tick_symbol(self, ctx: SymbolContext) -> None:
         """Fetch, evaluate, and execute for a single symbol."""
         # 1. Fetch fresh candle data
         logger.debug("Fetching candles for %s %s", ctx.symbol, ctx.timeframe)
         self._candle_store.fetch_and_store(ctx.symbol, ctx.timeframe)
+
+        # 1b. Check for stale data
+        self._check_stale_candle(ctx.symbol, ctx.timeframe)
 
         # 2. Evaluate latest signal
         try:
@@ -265,6 +317,88 @@ class TradingBot:
             ctx.symbol, result.action, result.reason,
         )
 
+    def _log_heartbeat(self) -> None:
+        """Log a brief heartbeat after every tick."""
+        try:
+            positions = self._state_reader.get_positions()
+            pos_count = len(positions)
+        except Exception:
+            pos_count = -1  # unknown
+
+        logger.info(
+            "Tick #%d complete — %d symbol(s), %d open position(s)",
+            self._tick_count,
+            len(self._symbol_contexts),
+            pos_count,
+        )
+
+    def _log_status(self) -> None:
+        """Log a richer status summary every _STATUS_INTERVAL ticks."""
+        lines = [f"--- STATUS (tick #{self._tick_count}) ---"]
+
+        # Open positions
+        try:
+            positions = self._state_reader.get_positions()
+            if positions:
+                for pos in positions:
+                    direction = "LONG" if pos.type == 0 else "SHORT"
+                    lines.append(
+                        f"  {pos.symbol} {direction} {pos.volume} lots "
+                        f"@ {pos.price_open:.5f} (P&L: {pos.profit:.2f})"
+                    )
+            else:
+                lines.append("  No open positions")
+        except Exception:
+            lines.append("  (failed to read positions)")
+
+        # Closed trades from store
+        try:
+            all_trades = self._trade_store.get_all_trades()
+            closed = [t for t in all_trades if t.close_time is not None]
+            lines.append(f"  Closed trades (all time): {len(closed)}")
+        except Exception:
+            lines.append("  (failed to read trade store)")
+
+        # Kill switch status
+        try:
+            killed = self._risk_guard.kill_switch.is_killed
+            lines.append(f"  Kill switch: {'ACTIVE' if killed else 'off'}")
+        except Exception:
+            pass
+
+        logger.info("\n".join(lines))
+
+    def _check_stale_candle(self, symbol: str, timeframe: str) -> None:
+        """Warn if the latest candle is older than 2× the expected interval.
+
+        This is a monitoring aid — any failure is swallowed silently so it
+        never interferes with the trading loop.
+        """
+        expected_seconds = _TIMEFRAME_SECONDS.get(timeframe.upper())
+        if expected_seconds is None:
+            return  # unknown timeframe, skip check
+
+        try:
+            latest_ts = self._candle_store.latest_timestamp(symbol, timeframe)
+            if latest_ts is None:
+                return  # no data yet
+
+            # Ensure timezone-aware comparison
+            if latest_ts.tzinfo is None:
+                latest_ts = latest_ts.replace(tzinfo=timezone.utc)
+
+            age_seconds = (datetime.now(timezone.utc) - latest_ts).total_seconds()
+            threshold = expected_seconds * 2
+
+            if age_seconds > threshold:
+                logger.warning(
+                    "Stale candle data for %s %s — latest candle is %.0fs old "
+                    "(threshold: %ds)",
+                    symbol, timeframe, age_seconds, threshold,
+                )
+        except Exception:
+            return  # can't check, don't crash
+
     def _signal_handler(self, signum, frame):
         """Handle SIGINT/SIGTERM by setting the stop event."""
         logger.info("Received signal %s — initiating shutdown...", signum)
@@ -274,6 +408,55 @@ class TradingBot:
         """Signal the main loop to exit."""
         self._stop_event.set()
 
+    def _log_session_summary(self) -> None:
+        """Log a session summary before shutdown."""
+        lines = ["=== SESSION SUMMARY ==="]
+
+        # Duration
+        session_start = getattr(self, "_session_start", None)
+        if session_start is not None:
+            elapsed = datetime.now(timezone.utc) - session_start
+            total_seconds = int(elapsed.total_seconds())
+            hours, remainder = divmod(total_seconds, 3600)
+            minutes, seconds = divmod(remainder, 60)
+            lines.append(f"  Duration: {hours}h {minutes}m {seconds}s")
+        else:
+            lines.append("  Duration: unknown (start not recorded)")
+
+        # Tick count
+        lines.append(f"  Ticks: {self._tick_count}")
+
+        # Session trades
+        try:
+            all_trades = self._trade_store.get_all_trades()
+            if session_start is not None:
+                session_iso = session_start.isoformat()
+                session_trades = [
+                    t for t in all_trades
+                    if t.open_time >= session_iso
+                ]
+            else:
+                session_trades = all_trades
+
+            opened = len(session_trades)
+            closed = [t for t in session_trades if t.close_time is not None]
+            total_profit = sum(t.profit or 0.0 for t in closed)
+
+            lines.append(f"  Trades opened: {opened}")
+            lines.append(f"  Trades closed: {len(closed)}")
+            lines.append(f"  Realized P&L: {total_profit:.2f}")
+        except Exception:
+            lines.append("  (failed to read trade store)")
+
+        # Kill switch status
+        try:
+            killed = self._risk_guard.kill_switch.is_killed
+            lines.append(f"  Kill switch: {'ACTIVE' if killed else 'off'}")
+        except Exception:
+            pass
+
+        logger.info("\n".join(lines))
+
     def _shutdown(self) -> None:
         """Close all resources in reverse init order.
 
@@ -281,6 +464,8 @@ class TradingBot:
         prevent the others from running.
         """
         logger.info("Shutting down...")
+
+        self._log_session_summary()
 
         try:
             self._candle_store.close()
