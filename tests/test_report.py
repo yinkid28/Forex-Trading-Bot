@@ -373,3 +373,75 @@ class TestDefaultCloseReason:
         assert report.sl_closes == 0
         assert report.tp_closes == 0
         assert report.forced_closes == 0
+
+
+# ---------------------------------------------------------------------------
+# TestBuyAndHold
+# ---------------------------------------------------------------------------
+
+class TestBuyAndHold:
+    def test_bah_computed_when_prices_provided(self):
+        """B&H fields computed correctly from start/end prices."""
+        trades = [_trade(0, 1.10, 1.12, 1, 5, profit=200.0)]
+        report = build_report(
+            trades, **_COMMON_KWARGS,
+            start_price=1.1000, end_price=1.1500,
+        )
+
+        # bah_pnl = (1.15 - 1.10) * 0.01 * 1.0 = 0.0005
+        assert report.bah_pnl == pytest.approx(0.0005)
+        # bah_return = (1.15 - 1.10) / 1.10
+        assert report.bah_return == pytest.approx(0.05 / 1.10)
+        # excess = strategy_pnl - bah_pnl = 200.0 - 0.0005
+        assert report.excess_pnl == pytest.approx(200.0 - 0.0005)
+
+    def test_bah_none_when_prices_not_provided(self):
+        """All three B&H fields are None when prices omitted."""
+        trades = [_trade(0, 1.10, 1.12, 1, 5, profit=200.0)]
+        report = build_report(trades, **_COMMON_KWARGS)
+
+        assert report.bah_pnl is None
+        assert report.bah_return is None
+        assert report.excess_pnl is None
+
+    def test_bah_with_no_trades(self):
+        """B&H computed even when there are zero trades."""
+        report = build_report(
+            [], **_COMMON_KWARGS,
+            start_price=1.1000, end_price=1.1500,
+        )
+
+        assert report.bah_pnl == pytest.approx(0.0005)
+        assert report.bah_return == pytest.approx(0.05 / 1.10)
+        # excess = 0.0 (strategy) - 0.0005 (bah)
+        assert report.excess_pnl == pytest.approx(-0.0005)
+
+    def test_bah_negative_market_drop(self):
+        """B&H return is negative when price drops."""
+        trades = [_trade(0, 1.10, 1.08, 1, 5, profit=-200.0)]
+        report = build_report(
+            trades, **_COMMON_KWARGS,
+            start_price=1.1000, end_price=1.0500,
+        )
+
+        # bah_pnl = (1.05 - 1.10) * 0.01 * 1.0 = -0.0005
+        assert report.bah_pnl == pytest.approx(-0.0005)
+        assert report.bah_return == pytest.approx(-0.05 / 1.10)
+
+    def test_bah_with_point_value(self):
+        """B&H scales correctly with point_value."""
+        kwargs = dict(
+            symbol="EURUSD", timeframe="H1",
+            start=_ts(0), end=_ts(23),
+            fast_period=20, slow_period=50,
+            volume=1.0, point_value=100000.0,
+        )
+        trades = [_trade(0, 1.10, 1.12, 1, 5, profit=2000.0)]
+        report = build_report(
+            trades, **kwargs,
+            start_price=1.1000, end_price=1.1500,
+        )
+
+        # bah_pnl = (1.15 - 1.10) * 1.0 * 100000.0 = 5000.0
+        assert report.bah_pnl == pytest.approx(5000.0)
+        assert report.excess_pnl == pytest.approx(2000.0 - 5000.0)

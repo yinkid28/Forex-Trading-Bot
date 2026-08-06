@@ -867,3 +867,46 @@ class TestInvalidSortBy:
                 slow_range=(20, 30, 10),
                 sort_by="nonexistent",
             )
+
+
+# ---------------------------------------------------------------------------
+# TestBuyAndHoldInWalkForward
+# ---------------------------------------------------------------------------
+
+class TestBuyAndHoldInWalkForward:
+    def test_oos_reports_have_bah_data(self, tmp_path, monkeypatch):
+        """OOS reports have bah_pnl populated when data exists."""
+        db_path = tmp_path / "test.db"
+        store = CandleStore(db_path=db_path)
+
+        closes = _build_crossover_data(6)
+        _save_candles(store, closes, start="2024-01-01")
+        store.close()
+
+        config_path = _write_config(tmp_path)
+        monkeypatch.setattr(
+            "backtest.walk_forward.CandleStore",
+            lambda: CandleStore(db_path=db_path),
+        )
+
+        result = run_walk_forward(
+            config_path=config_path,
+            start="2024-01-01",
+            end="2024-01-06",
+            is_days=2,
+            oos_days=1,
+            fast_range=(2, 4, 1),
+            slow_range=(4, 6, 1),
+            min_trades=0,
+        )
+
+        windows_with_reports = [
+            w for w in result.windows
+            if w.oos_report is not None
+        ]
+        assert len(windows_with_reports) >= 1
+
+        for w in windows_with_reports:
+            assert w.oos_report.bah_pnl is not None
+            assert w.oos_report.bah_return is not None
+            assert w.oos_report.excess_pnl is not None

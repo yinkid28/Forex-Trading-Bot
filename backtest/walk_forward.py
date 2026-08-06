@@ -240,6 +240,7 @@ def _backtest_on_slice(
     signals = [s for s in signals if s.timestamp >= target_start]
 
     candle_closes = {ts: row["close"] for ts, row in df.iterrows()}
+    start_price = df.iloc[0]["close"]
     end_price = df.iloc[-1]["close"]
     end_time = df.index[-1]
 
@@ -262,6 +263,7 @@ def _backtest_on_slice(
         trades, symbol, timeframe,
         df.index[0], end_time,
         fast_period, slow_period, volume, point_value,
+        start_price=start_price, end_price=end_price,
     )
 
 
@@ -633,6 +635,20 @@ def _print_walk_forward(result: WalkForwardResult) -> None:
     print(f"Forced closes:       {result.oos_forced_closes}")
     print(f"Windows profitable:  {result.windows_with_positive_oos} "
           f"/ {len(result.windows)}")
+
+    # Buy & Hold benchmark across OOS windows
+    bah_windows = [
+        w for w in result.windows
+        if w.oos_report is not None and w.oos_report.bah_pnl is not None
+    ]
+    if bah_windows:
+        total_bah = sum(w.oos_report.bah_pnl for w in bah_windows)
+        print()
+        print(f"Buy & Hold (OOS):   {total_bah:>9.2f}  "
+              f"(sum across {len(bah_windows)} windows)")
+        excess = result.oos_total_pnl - total_bah
+        print(f"Excess vs B&H:      {excess:>9.2f}")
+
     print("=" * 90)
 
 

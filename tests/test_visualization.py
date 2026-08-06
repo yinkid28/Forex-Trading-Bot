@@ -484,3 +484,99 @@ class TestShowOrSave:
         save_path = str(tmp_path / "test_plot.png")
         show_or_save(fig, save_path)
         assert Path(save_path).stat().st_size > 0
+
+
+# ---------------------------------------------------------------------------
+# TestPlotEquityCurveBuyAndHold
+# ---------------------------------------------------------------------------
+
+class TestPlotEquityCurveBuyAndHold:
+    def test_bah_line_in_legend_when_set(self):
+        """Buy & Hold dashed line appears in legend when bah_pnl is set."""
+        trades = [
+            _make_trade(1, 10.0),
+            _make_trade(5, -3.0),
+        ]
+        report = _make_report(trades)
+        # Rebuild with B&H fields set
+        report = BacktestReport(
+            symbol=report.symbol, timeframe=report.timeframe,
+            start=report.start, end=report.end,
+            fast_period=report.fast_period, slow_period=report.slow_period,
+            volume=report.volume, point_value=report.point_value,
+            total_trades=report.total_trades,
+            winning_trades=report.winning_trades,
+            losing_trades=report.losing_trades,
+            win_rate=report.win_rate,
+            total_pnl=report.total_pnl,
+            average_pnl=report.average_pnl,
+            largest_win=report.largest_win,
+            largest_loss=report.largest_loss,
+            gross_wins=report.gross_wins,
+            gross_losses=report.gross_losses,
+            profit_factor=report.profit_factor,
+            max_drawdown=report.max_drawdown,
+            signal_closes=report.signal_closes,
+            sl_closes=report.sl_closes,
+            tp_closes=report.tp_closes,
+            forced_closes=report.forced_closes,
+            equity_curve=report.equity_curve,
+            trades=report.trades,
+            bah_pnl=5.0,
+            bah_return=0.05,
+            excess_pnl=report.total_pnl - 5.0,
+        )
+        fig = plot_equity_curve(report)
+        ax = fig.axes[0]
+        legend_texts = [t.get_text() for t in ax.get_legend().get_texts()]
+        assert any("Buy & Hold" in t for t in legend_texts)
+        import matplotlib.pyplot as plt
+        plt.close(fig)
+
+    def test_excess_in_stats_box_when_set(self):
+        """Excess vs B&H appears in stats text box when set."""
+        trades = [_make_trade(1, 10.0)]
+        report = _make_report(trades)
+        report = BacktestReport(
+            symbol=report.symbol, timeframe=report.timeframe,
+            start=report.start, end=report.end,
+            fast_period=report.fast_period, slow_period=report.slow_period,
+            volume=report.volume, point_value=report.point_value,
+            total_trades=report.total_trades,
+            winning_trades=report.winning_trades,
+            losing_trades=report.losing_trades,
+            win_rate=report.win_rate,
+            total_pnl=report.total_pnl,
+            average_pnl=report.average_pnl,
+            largest_win=report.largest_win,
+            largest_loss=report.largest_loss,
+            gross_wins=report.gross_wins,
+            gross_losses=report.gross_losses,
+            profit_factor=report.profit_factor,
+            max_drawdown=report.max_drawdown,
+            signal_closes=report.signal_closes,
+            sl_closes=report.sl_closes,
+            tp_closes=report.tp_closes,
+            forced_closes=report.forced_closes,
+            equity_curve=report.equity_curve,
+            trades=report.trades,
+            bah_pnl=3.0,
+            bah_return=0.03,
+            excess_pnl=7.0,
+        )
+        fig = plot_equity_curve(report)
+        ax = fig.axes[0]
+        texts = [t.get_text() for t in ax.texts]
+        assert any("Excess vs B&H" in t for t in texts)
+        import matplotlib.pyplot as plt
+        plt.close(fig)
+
+    def test_no_bah_line_when_none(self):
+        """No Buy & Hold line when bah_pnl is None."""
+        report = _make_report()  # default has bah_pnl=None
+        fig = plot_equity_curve(report)
+        ax = fig.axes[0]
+        legend_texts = [t.get_text() for t in ax.get_legend().get_texts()]
+        assert not any("Buy & Hold" in t for t in legend_texts)
+        import matplotlib.pyplot as plt
+        plt.close(fig)

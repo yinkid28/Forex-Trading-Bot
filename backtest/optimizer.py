@@ -118,7 +118,7 @@ def run_optimization(
     take_profit: float | None = None,
     spread: float = 0.0,
     commission_per_lot: float = 0.0,
-) -> list[OptimizationResult]:
+) -> tuple[list[OptimizationResult], float | None, float | None]:
     """Run a grid search over (fast_period, slow_period) combinations.
 
     Loads candle data once, precomputes all unique SMA periods, then
@@ -140,8 +140,11 @@ def run_optimization(
         commission_per_lot: Round-trip commission per lot. Default 0.0.
 
     Returns:
-        List of OptimizationResult sorted by sort_by (descending,
-        except max_drawdown which sorts ascending).
+        Tuple of (results, bah_pnl, bah_return) where results is a
+        list of OptimizationResult sorted by sort_by (descending,
+        except max_drawdown which sorts ascending). bah_pnl and
+        bah_return are the buy-and-hold benchmark values (None if
+        no data).
 
     Raises:
         ValueError: If sort_by is not a recognized metric name.
@@ -168,7 +171,7 @@ def run_optimization(
         store.close()
 
     if df.empty:
-        return []
+        return ([], None, None)
 
     # Build period lists and precompute all SMAs once
     fast_periods = list(range(fast_range[0], fast_range[1] + 1, fast_range[2]))
@@ -243,7 +246,15 @@ def run_optimization(
     reverse = sort_by != "max_drawdown"
     results.sort(key=lambda r: getattr(r, sort_by), reverse=reverse)
 
-    return results
+    # Buy-and-hold benchmark (constant across the grid)
+    start_price = df.iloc[0]["close"]
+    bah_pnl = (end_price - start_price) * volume * point_value
+    bah_return = ((end_price - start_price) / start_price
+                  if start_price != 0 else None)
+    if bah_return is None:
+        bah_pnl = None
+
+    return (results, bah_pnl, bah_return)
 
 
 def _format_metric(result: OptimizationResult, metric: str) -> str:
@@ -266,6 +277,8 @@ def _print_results(
     timeframe: str,
     start: str,
     end: str,
+    bah_pnl: float | None = None,
+    bah_return: float | None = None,
 ) -> None:
     """Print a formatted optimization results table to stdout."""
     print("=" * 90)
@@ -301,6 +314,12 @@ def _print_results(
     best = results[0]
     print(f"Best: fast={best.fast_period}, slow={best.slow_period} "
           f"({sort_by}={_format_metric(best, sort_by)})")
+
+    if bah_pnl is not None and bah_return is not None:
+        print()
+        print(f"Buy & Hold: PnL={bah_pnl:.2f}  Return={bah_return:.1%}")
+        beating = sum(1 for r in results if r.total_pnl > bah_pnl)
+        print(f"Combos beating B&H: {beating}/{len(results)}")
 
     print("=" * 90)
 
@@ -383,7 +402,7 @@ def main() -> None:
     symbol = args.symbol or config["strategy"]["symbols"][0]
     timeframe = config["strategy"]["timeframe"]
 
-    results = run_optimization(
+    results, bah_pnl, bah_return = run_optimization(
         config_path=args.config,
         start=args.start,
         end=args.end,
@@ -407,6 +426,8 @@ def main() -> None:
         timeframe=timeframe,
         start=args.start,
         end=args.end,
+        bah_pnl=bah_pnl,
+        bah_return=bah_return,
     )
 
     if args.plot or args.save_plot:

@@ -37,7 +37,7 @@
 
 ---
 
-## Brief Phase 3 — Strategy & Honest Backtesting (IN PROGRESS)
+## Brief Phase 3 — Strategy & Honest Backtesting (DONE)
 
 **Goal:** Write one simple strategy (MA crossover), backtest with fees/slippage, optimize, validate honestly.
 
@@ -51,11 +51,9 @@
 | Walk-forward validation | `478a80c` | Rolling IS/OOS windows, per-window optimization, aggregate OOS metrics, sequential drawdown |
 | Equity curve visualization | *(uncommitted)* | `plot_equity_curve()`, `plot_walk_forward()`, `plot_optimization_heatmap()`, `show_or_save()`, `--plot`/`--save-plot` CLI flags on all three CLIs |
 | Transaction costs | *(uncommitted)* | `spread` + `commission_per_lot` params on `TradeSimulator`, deducted from each trade's profit. `--spread`/`--commission` CLI flags on all three CLIs. |
+| Buy-and-hold benchmark | *(uncommitted)* | `bah_pnl`, `bah_return`, `excess_pnl` on `BacktestReport`. B&H section in CLI, dashed line on equity chart, B&H footer in optimizer, per-window B&H in walk-forward. |
 
 **Key files:** `strategy/ma_crossover.py`, `strategy/signal_runner.py`, `strategy/signal_executor.py`, `backtest/simulator.py`, `backtest/report.py`, `backtest/optimizer.py`, `backtest/walk_forward.py`, `backtest/visualization.py`, `trading_bot.py`, `config_loader.py`, `config.yaml`
-
-### What's missing before Phase 3 is truly done:
-- **Compare to buy-and-hold** — brief says "whether it beats simply holding"
 
 ---
 
@@ -100,4 +98,4 @@
 | Strategy | `test_ma_crossover`, `test_signal_runner`, `test_signal_executor`, `test_trading_bot` | ~80 |
 | Backtesting | `test_simulator`, `test_report`, `test_backtest_cli`, `test_optimizer`, `test_walk_forward` | ~200 |
 | Visualization | `test_visualization` | 23 |
-| **Total** | | **529** |
+| **Total** | | **542** |

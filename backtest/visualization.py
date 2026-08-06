@@ -110,6 +110,14 @@ def plot_equity_curve(report: BacktestReport) -> Figure:
                label="Equity")
     ax_eq.axhline(0, color="gray", linewidth=0.5, linestyle="--")
 
+    # Buy & hold reference line
+    if report.bah_pnl is not None:
+        ax_eq.plot(
+            [report.start, report.end], [0, report.bah_pnl],
+            linestyle="--", color="orange", linewidth=1.0, alpha=0.8,
+            label=f"Buy & Hold ({report.bah_pnl:.2f})",
+        )
+
     # Trade markers
     if win_times:
         ax_eq.scatter(win_times, win_pnl, color="green", s=ms,
@@ -127,6 +135,8 @@ def plot_equity_curve(report: BacktestReport) -> Figure:
         f"Profit factor: {pf}\n"
         f"Max drawdown: {report.max_drawdown:.2f}"
     )
+    if report.excess_pnl is not None:
+        stats += f"\nExcess vs B&H: {report.excess_pnl:.2f}"
     ax_eq.text(
         0.02, 0.98, stats,
         transform=ax_eq.transAxes,

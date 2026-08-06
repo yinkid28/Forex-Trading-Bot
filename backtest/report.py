@@ -63,6 +63,11 @@ class BacktestReport:
     equity_curve: list[EquityPoint]
     trades: list[SimulatedTrade]
 
+    # Buy-and-hold benchmark (None when start/end prices not provided)
+    bah_pnl: float | None = None
+    bah_return: float | None = None
+    excess_pnl: float | None = None
+
 
 def build_report(
     trades: list[SimulatedTrade],
@@ -74,13 +79,24 @@ def build_report(
     slow_period: int,
     volume: float,
     point_value: float,
+    *,
+    start_price: float | None = None,
+    end_price: float | None = None,
 ) -> BacktestReport:
     """Build a BacktestReport from a list of simulated trades.
 
     Handles empty trade lists gracefully (all zeros/defaults).
     Computes equity curve and max drawdown in a single O(n) pass.
     """
+    # Buy-and-hold benchmark (computed regardless of trade count)
+    bah_pnl = bah_return = excess_pnl = None
+    if start_price is not None and end_price is not None and start_price != 0:
+        bah_pnl = (end_price - start_price) * volume * point_value
+        bah_return = (end_price - start_price) / start_price
+
     if not trades:
+        if bah_pnl is not None:
+            excess_pnl = 0.0 - bah_pnl
         return BacktestReport(
             symbol=symbol, timeframe=timeframe, start=start, end=end,
             fast_period=fast_period, slow_period=slow_period,
@@ -91,6 +107,7 @@ def build_report(
             max_drawdown=0.0,
             signal_closes=0, sl_closes=0, tp_closes=0, forced_closes=0,
             equity_curve=[], trades=[],
+            bah_pnl=bah_pnl, bah_return=bah_return, excess_pnl=excess_pnl,
         )
 
     # Single pass: accumulate all metrics
@@ -158,6 +175,9 @@ def build_report(
     else:
         profit_factor = gross_wins / abs(gross_losses)
 
+    if bah_pnl is not None:
+        excess_pnl = total_pnl - bah_pnl
+
     return BacktestReport(
         symbol=symbol, timeframe=timeframe, start=start, end=end,
         fast_period=fast_period, slow_period=slow_period,
@@ -180,4 +200,7 @@ def build_report(
         forced_closes=forced_closes,
         equity_curve=equity_curve,
         trades=trades,
+        bah_pnl=bah_pnl,
+        bah_return=bah_return,
+        excess_pnl=excess_pnl,
     )

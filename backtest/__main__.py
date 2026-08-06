@@ -105,11 +105,14 @@ def run_backtest(
             candle_ohlc=candle_ohlc,
         )
 
+        start_price = df.iloc[0]["close"]
+
         return build_report(
             trades=trades, symbol=symbol, timeframe=timeframe,
             start=df.index[0], end=df.index[-1],
             fast_period=fast_period, slow_period=slow_period,
             volume=volume, point_value=point_value,
+            start_price=start_price, end_price=end_price,
         )
     finally:
         store.close()
@@ -158,6 +161,22 @@ def _print_report(report: BacktestReport) -> None:
         print(f"Stop-loss:      {report.sl_closes}")
         print(f"Take-profit:    {report.tp_closes}")
         print(f"Forced (end):   {report.forced_closes}")
+        print()
+
+    if report.bah_pnl is not None:
+        print("-" * 40)
+        print("BUY & HOLD BENCHMARK")
+        print("-" * 40)
+        print(f"B&H P&L:        {report.bah_pnl:>12.2f}")
+        print(f"B&H Return:     {report.bah_return:>11.1%}")
+        print(f"Strategy P&L:   {report.total_pnl:>12.2f}")
+        print(f"Excess P&L:     {report.excess_pnl:>12.2f}")
+        if report.total_pnl > report.bah_pnl:
+            print("Verdict:        Strategy BEATS buy & hold")
+        elif report.total_pnl < report.bah_pnl:
+            print("Verdict:        Strategy LOSES TO buy & hold")
+        else:
+            print("Verdict:        Strategy MATCHES buy & hold")
         print()
 
     if report.trades:

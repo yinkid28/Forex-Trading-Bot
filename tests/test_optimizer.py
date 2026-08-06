@@ -221,7 +221,7 @@ class TestRunOptimization:
             lambda: CandleStore(db_path=db_path),
         )
 
-        results = run_optimization(
+        results, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -248,7 +248,7 @@ class TestRunOptimization:
             lambda: CandleStore(db_path=db_path),
         )
 
-        results = run_optimization(
+        results, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -293,7 +293,7 @@ class TestMinTradesFilter:
             lambda: CandleStore(db_path=db_path),
         )
 
-        results = run_optimization(
+        results, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -318,7 +318,7 @@ class TestMinTradesFilter:
             lambda: CandleStore(db_path=db_path),
         )
 
-        results = run_optimization(
+        results, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -350,7 +350,7 @@ class TestSortByMaxDrawdown:
             lambda: CandleStore(db_path=db_path),
         )
 
-        results = run_optimization(
+        results, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -384,7 +384,7 @@ class TestSortByProfitFactor:
             lambda: CandleStore(db_path=db_path),
         )
 
-        results = run_optimization(
+        results, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -416,7 +416,7 @@ class TestEmptyStore:
             lambda: CandleStore(db_path=db_path),
         )
 
-        results = run_optimization(
+        results, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -446,7 +446,7 @@ class TestFlatData:
             lambda: CandleStore(db_path=db_path),
         )
 
-        results = run_optimization(
+        results, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -477,7 +477,7 @@ class TestIntegration:
             lambda: CandleStore(db_path=db_path),
         )
 
-        results = run_optimization(
+        results, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -504,7 +504,7 @@ class TestIntegration:
             lambda: CandleStore(db_path=db_path),
         )
 
-        results = run_optimization(
+        results, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -535,7 +535,7 @@ class TestIntegration:
             lambda: CandleStore(db_path=db_path),
         )
 
-        results_1x = run_optimization(
+        results_1x, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -551,7 +551,7 @@ class TestIntegration:
             lambda: CandleStore(db_path=db_path),
         )
 
-        results_10x = run_optimization(
+        results_10x, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -617,7 +617,7 @@ class TestOptimizationWithSLTP:
             lambda: CandleStore(db_path=db_path),
         )
 
-        results = run_optimization(
+        results, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -655,7 +655,7 @@ class TestOptimizationWithSLTP:
             "backtest.optimizer.CandleStore",
             lambda: CandleStore(db_path=db_path),
         )
-        results_no_sl = run_optimization(
+        results_no_sl, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -669,7 +669,7 @@ class TestOptimizationWithSLTP:
             "backtest.optimizer.CandleStore",
             lambda: CandleStore(db_path=db_path),
         )
-        results_with_sl = run_optimization(
+        results_with_sl, _, _ = run_optimization(
             config_path=config_path,
             start="2024-01-01",
             end="2024-12-31",
@@ -691,3 +691,63 @@ class TestOptimizationWithSLTP:
                 and r1.total_trades > 0
             )
             assert any_different
+
+
+# ---------------------------------------------------------------------------
+# TestBuyAndHoldInOptimizer
+# ---------------------------------------------------------------------------
+
+class TestBuyAndHoldInOptimizer:
+    def test_bah_returned_with_data(self, tmp_path, monkeypatch):
+        """B&H pnl and return are returned when data exists."""
+        db_path = tmp_path / "test.db"
+        store = CandleStore(db_path=db_path)
+        closes = [1.0] * (SLOW + 1) + [1.5, 2.0, 2.5, 2.0, 1.5, 1.0, 0.5]
+        _save_candles(store, closes)
+        store.close()
+
+        config_path = _write_config(tmp_path)
+        monkeypatch.setattr(
+            "backtest.optimizer.CandleStore",
+            lambda: CandleStore(db_path=db_path),
+        )
+
+        results, bah_pnl, bah_return = run_optimization(
+            config_path=config_path,
+            start="2024-01-01",
+            end="2024-12-31",
+            fast_range=(2, 4, 1),
+            slow_range=(4, 6, 1),
+            min_trades=0,
+        )
+
+        assert bah_pnl is not None
+        assert bah_return is not None
+        # Data goes from 1.0 to 0.5, volume=0.01, point_value=1.0
+        # bah_pnl = (0.5 - 1.0) * 0.01 * 1.0 = -0.005
+        assert bah_pnl == pytest.approx(-0.005)
+        assert bah_return == pytest.approx(-0.5)
+
+    def test_bah_none_on_empty_data(self, tmp_path, monkeypatch):
+        """B&H values are None when store has no data."""
+        db_path = tmp_path / "test.db"
+        store = CandleStore(db_path=db_path)
+        store.close()
+
+        config_path = _write_config(tmp_path)
+        monkeypatch.setattr(
+            "backtest.optimizer.CandleStore",
+            lambda: CandleStore(db_path=db_path),
+        )
+
+        results, bah_pnl, bah_return = run_optimization(
+            config_path=config_path,
+            start="2024-01-01",
+            end="2024-12-31",
+            fast_range=(5, 10, 5),
+            slow_range=(20, 30, 10),
+        )
+
+        assert results == []
+        assert bah_pnl is None
+        assert bah_return is None

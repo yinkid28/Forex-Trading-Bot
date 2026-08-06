@@ -2,9 +2,9 @@
 
 A forex trading application with an in-built bot, built for learning and live trading on a demo account. Connects to MetaTrader 5 via HFM (HFMarketsGlobal-Demo).
 
-## Current Phase: 3 — Strategy & Backtesting (in progress)
+## Current Phase: 3 — Strategy & Backtesting (complete)
 
-Data pipeline and trading engine are complete. MA crossover strategy is implemented with a full backtesting suite (simulator, optimizer, walk-forward validation, equity curve visualization). Currently adding transaction cost modeling (fees/slippage). See `ROADMAP.md` for the full phase breakdown.
+Data pipeline and trading engine are complete. MA crossover strategy is implemented with a full backtesting suite (simulator, optimizer, walk-forward validation, equity curve visualization, transaction costs, buy-and-hold benchmark). Ready for Phase 4 (paper trading). See `ROADMAP.md` for the full phase breakdown.
 
 ## What Works So Far
 
@@ -36,8 +36,9 @@ Data pipeline and trading engine are complete. MA crossover strategy is implemen
 - [x] Walk-forward validation (rolling IS/OOS windows)
 - [x] Equity curve visualization (equity + drawdown, walk-forward OOS, optimization heatmap)
 - [x] Transaction costs (spread + commission modeling in backtester)
+- [x] Buy-and-hold benchmark (B&H P&L, return, excess vs strategy in all CLIs + charts)
 
-### 529 passing tests across all modules.
+### 542 passing tests across all modules.
 
 ## How to Run
 
@@ -109,7 +110,7 @@ forex-trading-bot/
 │   ├── walk_forward.py      # Rolling IS/OOS validation
 │   └── visualization.py     # Equity curves, heatmaps, drawdown charts
 ├── api/                     # FastAPI + Telegram (Phase 5)
-├── tests/                   # 529 tests across 21 test files
+├── tests/                   # 542 tests across 21 test files
 ├── PROJECT_BRIEF.md         # Master context and rules
 ├── ROADMAP.md               # Phase tracking and progress
 ├── .env.example
@@ -133,7 +134,7 @@ forex-trading-bot/
 |-------|--------|---------|
 | 1 — Data Pipeline | Done | MT5 connection, candle fetching, SQLite storage, indicators (RSI/MACD/SMA/ATR), chart plotting, scheduled sync |
 | 2 — Trading Engine | Done | Order execution with defensive handling, state reconciliation, trade ledger, risk guard, kill switch, live SL/TP |
-| 3 — Strategy & Backtesting | In Progress | MA crossover strategy, backtester, parameter optimizer, SL/TP simulation, walk-forward validation, equity curve visualization, transaction costs (spread + commission). |
+| 3 — Strategy & Backtesting | Done | MA crossover strategy, backtester, parameter optimizer, SL/TP simulation, walk-forward validation, equity curve visualization, transaction costs (spread + commission), buy-and-hold benchmark. |
 | 4 — Paper Trading | Not Started | Run bot on demo account for weeks, compare live vs backtest |
 | 5 — Dashboard + Telegram | Not Started | React web dashboard, Telegram commands + LLM assistant |
 | 6 — Deployment | Not Started | VPS hosting (Hetzner/DigitalOcean), API key security |

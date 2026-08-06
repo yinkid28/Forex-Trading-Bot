@@ -305,3 +305,61 @@ class TestRunBacktestWithSLTP:
 
         assert report.sl_closes == 0
         assert report.tp_closes == 0
+
+
+# ---------------------------------------------------------------------------
+# TestBuyAndHoldInBacktest
+# ---------------------------------------------------------------------------
+
+class TestBuyAndHoldInBacktest:
+    def test_bah_populated_on_non_empty_data(self, tmp_path, monkeypatch):
+        """B&H fields are populated when candle data exists."""
+        db_path = tmp_path / "test.db"
+        store = CandleStore(db_path=db_path)
+
+        closes = [1.0] * (SLOW + 1) + [1.5, 2.0, 2.5, 2.0, 1.5, 1.0, 0.5]
+        _save_candles(store, closes)
+        store.close()
+
+        config_path = _write_config(tmp_path, db_path)
+        monkeypatch.setattr(
+            "backtest.__main__.CandleStore",
+            lambda: CandleStore(db_path=db_path),
+        )
+
+        report = run_backtest(
+            config_path=config_path,
+            start="2024-01-01",
+            end="2024-12-31",
+            symbol="EURUSD",
+        )
+
+        assert report.bah_pnl is not None
+        assert report.bah_return is not None
+        assert report.excess_pnl is not None
+        # excess = strategy - bah
+        assert report.excess_pnl == pytest.approx(
+            report.total_pnl - report.bah_pnl
+        )
+
+    def test_bah_none_on_empty_data(self, tmp_path, monkeypatch):
+        """B&H fields are None when store has no data."""
+        db_path = tmp_path / "test.db"
+        store = CandleStore(db_path=db_path)
+        store.close()
+
+        config_path = _write_config(tmp_path, db_path)
+        monkeypatch.setattr(
+            "backtest.__main__.CandleStore",
+            lambda: CandleStore(db_path=db_path),
+        )
+
+        report = run_backtest(
+            config_path=config_path,
+            start="2024-01-01",
+            end="2024-12-31",
+        )
+
+        assert report.bah_pnl is None
+        assert report.bah_return is None
+        assert report.excess_pnl is None
