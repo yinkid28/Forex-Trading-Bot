@@ -28,6 +28,8 @@ def run_backtest(
     point_value: float = 1.0,
     stop_loss: float | None = None,
     take_profit: float | None = None,
+    spread: float = 0.0,
+    commission_per_lot: float = 0.0,
 ) -> BacktestReport:
     """Run a backtest and return a BacktestReport.
 
@@ -39,6 +41,8 @@ def run_backtest(
         point_value: Multiplier for P&L. Default 1.0 = raw price terms.
         stop_loss: Fixed price distance for stop-loss. None disables.
         take_profit: Fixed price distance for take-profit. None disables.
+        spread: Bid-ask spread as price distance. Default 0.0.
+        commission_per_lot: Round-trip commission per lot. Default 0.0.
 
     Returns:
         A BacktestReport with all metrics and trade data.
@@ -94,6 +98,7 @@ def run_backtest(
         simulator = TradeSimulator(
             volume=volume, point_value=point_value,
             stop_loss=stop_loss, take_profit=take_profit,
+            spread=spread, commission_per_lot=commission_per_lot,
         )
         trades = simulator.run(
             signals, candle_closes, end_price, end_time,
@@ -202,6 +207,22 @@ def main() -> None:
         "--take-profit", type=float, default=None,
         help="Fixed price distance for take-profit (e.g. 0.0100 = 100 pips)",
     )
+    parser.add_argument(
+        "--spread", type=float, default=0.0,
+        help="Bid-ask spread as price distance (e.g. 0.00020 = 2 pips). Default: 0",
+    )
+    parser.add_argument(
+        "--commission", type=float, default=0.0, dest="commission_per_lot",
+        help="Round-trip commission per standard lot in account currency (e.g. 7.0). Default: 0",
+    )
+    parser.add_argument(
+        "--plot", action="store_true",
+        help="Show equity curve plot interactively",
+    )
+    parser.add_argument(
+        "--save-plot", metavar="PATH", default=None,
+        help="Save equity curve plot to file",
+    )
 
     args = parser.parse_args()
 
@@ -213,9 +234,16 @@ def main() -> None:
         point_value=args.point_value,
         stop_loss=args.stop_loss,
         take_profit=args.take_profit,
+        spread=args.spread,
+        commission_per_lot=args.commission_per_lot,
     )
 
     _print_report(report)
+
+    if args.plot or args.save_plot:
+        from backtest.visualization import plot_equity_curve, show_or_save
+        fig = plot_equity_curve(report)
+        show_or_save(fig, args.save_plot)
 
 
 if __name__ == "__main__":

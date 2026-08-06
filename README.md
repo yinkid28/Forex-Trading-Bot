@@ -2,90 +2,118 @@
 
 A forex trading application with an in-built bot, built for learning and live trading on a demo account. Connects to MetaTrader 5 via HFM (HFMarketsGlobal-Demo).
 
-## Current Phase: 1 — Data Pipeline & Indicators
+## Current Phase: 3 — Strategy & Backtesting (in progress)
 
-The data pipeline is functional: Python connects to MT5, fetches historical candles, computes technical indicators, and plots charts for visual verification.
+Data pipeline and trading engine are complete. MA crossover strategy is implemented with a full backtesting suite (simulator, optimizer, walk-forward validation, equity curve visualization). Currently adding transaction cost modeling (fees/slippage). See `ROADMAP.md` for the full phase breakdown.
 
 ## What Works So Far
 
-- [x] Project structure (`data/`, `engine/`, `strategy/`, `api/`, `tests/`)
-- [x] Python virtual environment with dependencies
-- [x] Git repo initialized with `.gitignore` (secrets protected)
-- [x] Claude Code hook for automatic README updates on commit
+### Data Pipeline (Phase 1)
 - [x] MT5 connection (connect/disconnect with context manager)
 - [x] Historical candle fetching (any symbol, any timeframe)
-- [x] Indicator computation (RSI, MACD, SMA, ATR)
-- [x] Candlestick chart plotting with indicators overlay
-- [x] 22+ passing tests covering data fetching, indicator math, and scheduler
 - [x] SQLite storage for historical data
-- [x] Scheduled/continuous data fetching
+- [x] Indicator computation (RSI, MACD, SMA, ATR via pandas-ta)
+- [x] Candlestick chart plotting (mplfinance)
+- [x] Scheduled/continuous data fetching (APScheduler)
+
+### Trading Engine (Phase 2)
+- [x] Read-only account and position state from MT5
+- [x] Market order execution (BUY/SELL, close by ticket)
+- [x] Defensive order handling (fill detection, pre-check, retry on requote)
+- [x] State reconciliation (adopt orphan positions, close phantoms on startup)
+- [x] Trade ledger (SQLite-backed trade store with logging executor)
+- [x] Risk guard (max position size, max daily loss, max open trades)
+- [x] Kill switch (flatten all positions, halt trading)
+- [x] Live SL/TP order placement (distances threaded through full execution chain)
+
+### Strategy & Backtesting (Phase 3)
+- [x] MA crossover strategy (configurable fast/slow periods)
+- [x] YAML config loader
+- [x] Signal runner + signal executor + trading bot orchestrator
+- [x] Backtesting engine (trade simulator, performance report)
+- [x] Parameter optimization (grid search over MA periods)
+- [x] SL/TP simulation (intra-candle hit detection using OHLC)
+- [x] Walk-forward validation (rolling IS/OOS windows)
+- [x] Equity curve visualization (equity + drawdown, walk-forward OOS, optimization heatmap)
+- [x] Transaction costs (spread + commission modeling in backtester)
+
+### 529 passing tests across all modules.
 
 ## How to Run
 
 ```bash
-# 1. Clone the repo
+# 1. Clone and set up
 git clone <repo-url>
 cd forex-trading-bot
-
-# 2. Create and activate the virtual environment
 python -m venv venv
 venv\Scripts\activate        # Windows
 # source venv/bin/activate   # Linux/Mac
-
-# 3. Install dependencies
 pip install --pre -r requirements.txt
 
-# 4. Copy .env.example to .env and fill in your MT5 credentials
+# 2. Copy .env.example to .env and fill in MT5 credentials
 copy .env.example .env       # Windows
-# cp .env.example .env       # Linux/Mac
 
-# 5. Make sure MT5 terminal is running and logged in, then:
-python -c "
-from data.mt5_connection import MT5Connection
-from data.candle_fetcher import fetch_candles
-from data.indicators import add_all_indicators
-from data.chart import plot_candles
+# 3. Make sure MT5 terminal is running and logged in
 
-with MT5Connection() as conn:
-    df = fetch_candles('EURUSD', timeframe='H1', num_candles=500)
-    df = add_all_indicators(df)
-    plot_candles(df, title='EURUSD H1', num_candles=100, save_path='chart.png')
-"
+# 4. Run a backtest
+python -m backtest --start 2024-01-01 --end 2024-12-31
 
-# 6. Start the scheduler (continuous data sync)
-python main.py              # Ctrl+C to stop
+# 5. Run parameter optimization
+python -m backtest.optimizer --start 2024-01-01 --end 2024-12-31
 
-# 7. Run tests
-python -m pytest tests/ -v
+# 6. Run walk-forward validation
+python -m backtest.walk_forward --start 2024-01-01 --end 2024-12-31 \
+    --is-days 90 --oos-days 30
+
+# 7. Any of the above with --plot or --save-plot equity.png
+
+# 8. Run the live bot (demo account)
+python trading_bot.py --config config.yaml --interval 300
+
+# 9. Run tests
+python -m pytest tests/ --ignore=tests/test_scheduler.py -v
 ```
 
 ## Project Structure
 
 ```
 forex-trading-bot/
-├── main.py                # Entry point — starts the candle scheduler
+├── config.yaml              # Strategy + risk guard configuration
+├── config_loader.py         # YAML config loader with validation
+├── trading_bot.py           # Top-level orchestrator (live trading loop)
+├── run_signals.py           # One-shot signal evaluation
+├── main.py                  # Entry point for candle scheduler
 ├── data/
-│   ├── mt5_connection.py  # MT5 connect/disconnect, credential loading
-│   ├── candle_fetcher.py  # Fetch historical OHLCV candles
-│   ├── candle_store.py    # SQLite storage for historical data
-│   ├── scheduler.py       # APScheduler-based continuous data sync
-│   ├── indicators.py      # RSI, MACD, SMA, ATR computation
-│   └── chart.py           # Candlestick chart plotting
+│   ├── mt5_connection.py    # MT5 connect/disconnect, credential loading
+│   ├── candle_fetcher.py    # Fetch historical OHLCV candles
+│   ├── candle_store.py      # SQLite storage for historical data
+│   ├── scheduler.py         # APScheduler-based continuous data sync
+│   ├── indicators.py        # RSI, MACD, SMA, ATR computation
+│   └── chart.py             # Candlestick chart plotting
 ├── engine/
-│   ├── account_state.py   # Read-only account & position state from MT5
-│   └── order_executor.py  # Market order execution (BUY/SELL, close)
-├── strategy/              # Strategy logic (Phase 3)
-├── api/                   # FastAPI + Telegram (Phase 5)
-├── tests/
-│   ├── test_account_state.py
-│   ├── test_order_executor.py
-│   ├── test_candle_fetcher.py
-│   ├── test_candle_store.py
-│   ├── test_indicators.py
-│   └── test_scheduler.py
+│   ├── account_state.py     # Read-only account & position state from MT5
+│   ├── order_executor.py    # Market order execution (BUY/SELL, close)
+│   ├── logging_executor.py  # Decorator that logs orders to trade store
+│   ├── trade_store.py       # SQLite trade ledger
+│   ├── reconciler.py        # Startup state reconciliation
+│   └── risk_guard.py        # Pre-trade risk checks + kill switch
+├── strategy/
+│   ├── ma_crossover.py      # MA crossover signal generation
+│   ├── signal_runner.py     # Evaluates strategy on candle data
+│   └── signal_executor.py   # Maps signals to trade actions
+├── backtest/
+│   ├── __main__.py          # CLI: python -m backtest
+│   ├── simulator.py         # Trade simulator (replays signals)
+│   ├── report.py            # Performance metrics + equity curve
+│   ├── optimizer.py         # Grid search over MA parameters
+│   ├── walk_forward.py      # Rolling IS/OOS validation
+│   └── visualization.py     # Equity curves, heatmaps, drawdown charts
+├── api/                     # FastAPI + Telegram (Phase 5)
+├── tests/                   # 529 tests across 21 test files
+├── PROJECT_BRIEF.md         # Master context and rules
+├── ROADMAP.md               # Phase tracking and progress
 ├── .env.example
-├── requirements.txt
-└── README.md
+└── requirements.txt
 ```
 
 ## Tech Stack
@@ -93,7 +121,8 @@ forex-trading-bot/
 - **Python 3.13** — core language
 - **MetaTrader 5** — broker connection via HFM
 - **pandas / pandas-ta** — data handling and technical indicators
-- **mplfinance** — candlestick chart plotting
+- **matplotlib / mplfinance** — chart plotting and visualization
+- **PyYAML** — configuration
 - **FastAPI** — API layer (Phase 5)
 - **React** — web dashboard (Phase 5)
 - **python-telegram-bot** — Telegram interface (Phase 5)
@@ -102,4 +131,9 @@ forex-trading-bot/
 
 | Phase | Status | Summary |
 |-------|--------|---------|
-| 1 — Data Pipeline | In Progress | Project skeleton, MT5 connection, candle fetching, indicators (RSI/MACD/SMA/ATR), chart plotting, SQLite storage, scheduled sync |
+| 1 — Data Pipeline | Done | MT5 connection, candle fetching, SQLite storage, indicators (RSI/MACD/SMA/ATR), chart plotting, scheduled sync |
+| 2 — Trading Engine | Done | Order execution with defensive handling, state reconciliation, trade ledger, risk guard, kill switch, live SL/TP |
+| 3 — Strategy & Backtesting | In Progress | MA crossover strategy, backtester, parameter optimizer, SL/TP simulation, walk-forward validation, equity curve visualization, transaction costs (spread + commission). |
+| 4 — Paper Trading | Not Started | Run bot on demo account for weeks, compare live vs backtest |
+| 5 — Dashboard + Telegram | Not Started | React web dashboard, Telegram commands + LLM assistant |
+| 6 — Deployment | Not Started | VPS hosting (Hetzner/DigitalOcean), API key security |

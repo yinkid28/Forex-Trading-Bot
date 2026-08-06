@@ -116,6 +116,8 @@ def run_optimization(
     min_trades: int = 1,
     stop_loss: float | None = None,
     take_profit: float | None = None,
+    spread: float = 0.0,
+    commission_per_lot: float = 0.0,
 ) -> list[OptimizationResult]:
     """Run a grid search over (fast_period, slow_period) combinations.
 
@@ -134,6 +136,8 @@ def run_optimization(
         min_trades: Minimum trades to include in results. Default 1.
         stop_loss: Fixed price distance for stop-loss. None disables.
         take_profit: Fixed price distance for take-profit. None disables.
+        spread: Bid-ask spread as price distance. Default 0.0.
+        commission_per_lot: Round-trip commission per lot. Default 0.0.
 
     Returns:
         List of OptimizationResult sorted by sort_by (descending,
@@ -191,6 +195,7 @@ def run_optimization(
     simulator = TradeSimulator(
         volume=volume, point_value=point_value,
         stop_loss=stop_loss, take_profit=take_profit,
+        spread=spread, commission_per_lot=commission_per_lot,
     )
 
     # Iterate all valid (fast, slow) pairs
@@ -355,6 +360,22 @@ def main() -> None:
         "--take-profit", type=float, default=None,
         help="Fixed price distance for take-profit (e.g. 0.0100 = 100 pips)",
     )
+    parser.add_argument(
+        "--spread", type=float, default=0.0,
+        help="Bid-ask spread as price distance (e.g. 0.00020 = 2 pips). Default: 0",
+    )
+    parser.add_argument(
+        "--commission", type=float, default=0.0, dest="commission_per_lot",
+        help="Round-trip commission per standard lot in account currency (e.g. 7.0). Default: 0",
+    )
+    parser.add_argument(
+        "--plot", action="store_true",
+        help="Show optimization heatmap interactively",
+    )
+    parser.add_argument(
+        "--save-plot", metavar="PATH", default=None,
+        help="Save optimization heatmap to file",
+    )
 
     args = parser.parse_args()
 
@@ -374,6 +395,8 @@ def main() -> None:
         min_trades=args.min_trades,
         stop_loss=args.stop_loss,
         take_profit=args.take_profit,
+        spread=args.spread,
+        commission_per_lot=args.commission_per_lot,
     )
 
     _print_results(
@@ -385,6 +408,11 @@ def main() -> None:
         start=args.start,
         end=args.end,
     )
+
+    if args.plot or args.save_plot:
+        from backtest.visualization import plot_optimization_heatmap, show_or_save
+        fig = plot_optimization_heatmap(results, metric=args.sort_by)
+        show_or_save(fig, args.save_plot)
 
 
 if __name__ == "__main__":

@@ -859,3 +859,136 @@ class TestCloseReasonOnSignal:
         trades = sim.run(signals, closes, end_price=1.0980, end_time=_ts(5))
         assert trades[0].close_reason == "signal"
         assert trades[1].close_reason == "forced"
+
+
+# ---------------------------------------------------------------------------
+# TestSpread
+# ---------------------------------------------------------------------------
+
+class TestSpread:
+    def test_spread_reduces_profit(self):
+        """Spread deducted from each trade's profit."""
+        # Without spread
+        sim_no = TradeSimulator(volume=0.10, point_value=100000.0)
+        signals = [_signal("BUY", 1)]
+        closes = {_ts(1): 1.1000}
+        trades_no = sim_no.run(signals, closes, end_price=1.1050, end_time=_ts(5))
+
+        # With spread = 0.00020 (2 pips)
+        sim_sp = TradeSimulator(volume=0.10, point_value=100000.0, spread=0.00020)
+        trades_sp = sim_sp.run(signals, closes, end_price=1.1050, end_time=_ts(5))
+
+        # Cost = 0.00020 * 0.10 * 100000 = 2.0
+        assert trades_no[0].profit == pytest.approx(50.0)
+        assert trades_sp[0].profit == pytest.approx(48.0)
+
+    def test_spread_on_sell(self):
+        """Spread cost is the same for SELL direction."""
+        sim = TradeSimulator(volume=0.10, point_value=100000.0, spread=0.00020)
+        signals = [_signal("SELL", 1)]
+        closes = {_ts(1): 1.1000}
+        trades = sim.run(signals, closes, end_price=1.0950, end_time=_ts(5))
+
+        # Raw profit: (1.1000 - 1.0950) * 0.10 * 100000 = 50.0
+        # Cost: 0.00020 * 0.10 * 100000 = 2.0
+        assert trades[0].profit == pytest.approx(48.0)
+
+    def test_spread_on_multiple_trades(self):
+        """Each trade pays spread independently."""
+        sim = TradeSimulator(volume=0.01, point_value=100000.0, spread=0.00020)
+        signals = [_signal("BUY", 1), _signal("SELL", 2)]
+        closes = {_ts(1): 1.1000, _ts(2): 1.1020}
+        trades = sim.run(signals, closes, end_price=1.0980, end_time=_ts(5))
+
+        # Trade 1: raw = 0.0020 * 0.01 * 100000 = 2.0, cost = 0.2 → 1.8
+        # Trade 2: raw = 0.0040 * 0.01 * 100000 = 4.0, cost = 0.2 → 3.8
+        assert len(trades) == 2
+        assert trades[0].profit == pytest.approx(1.8)
+        assert trades[1].profit == pytest.approx(3.8)
+
+    def test_zero_spread_matches_original(self):
+        """Spread=0 gives same result as no spread."""
+        sim = TradeSimulator(volume=0.10, point_value=100000.0, spread=0.0)
+        signals = [_signal("BUY", 1)]
+        closes = {_ts(1): 1.1000}
+        trades = sim.run(signals, closes, end_price=1.1050, end_time=_ts(5))
+        assert trades[0].profit == pytest.approx(50.0)
+
+
+# ---------------------------------------------------------------------------
+# TestCommission
+# ---------------------------------------------------------------------------
+
+class TestCommission:
+    def test_commission_reduces_profit(self):
+        """Commission deducted per trade, scaled by volume."""
+        # commission_per_lot=7.0, volume=0.10 → cost = 7.0 * 0.10 = 0.70
+        sim = TradeSimulator(volume=0.10, point_value=100000.0,
+                             commission_per_lot=7.0)
+        signals = [_signal("BUY", 1)]
+        closes = {_ts(1): 1.1000}
+        trades = sim.run(signals, closes, end_price=1.1050, end_time=_ts(5))
+
+        # Raw profit: 50.0, commission: 0.70
+        assert trades[0].profit == pytest.approx(49.30)
+
+    def test_commission_plus_spread(self):
+        """Both spread and commission stack."""
+        sim = TradeSimulator(volume=0.10, point_value=100000.0,
+                             spread=0.00020, commission_per_lot=7.0)
+        signals = [_signal("BUY", 1)]
+        closes = {_ts(1): 1.1000}
+        trades = sim.run(signals, closes, end_price=1.1050, end_time=_ts(5))
+
+        # Raw: 50.0, spread cost: 2.0, commission: 0.70 → 47.30
+        assert trades[0].profit == pytest.approx(47.30)
+
+    def test_zero_commission_matches_original(self):
+        """commission_per_lot=0 gives same result as no commission."""
+        sim = TradeSimulator(volume=0.10, point_value=100000.0,
+                             commission_per_lot=0.0)
+        signals = [_signal("BUY", 1)]
+        closes = {_ts(1): 1.1000}
+        trades = sim.run(signals, closes, end_price=1.1050, end_time=_ts(5))
+        assert trades[0].profit == pytest.approx(50.0)
+
+
+# ---------------------------------------------------------------------------
+# TestCostValidation
+# ---------------------------------------------------------------------------
+
+class TestCostValidation:
+    def test_negative_spread_raises(self):
+        with pytest.raises(ValueError, match="spread must be >= 0"):
+            TradeSimulator(volume=0.01, spread=-0.001)
+
+    def test_negative_commission_raises(self):
+        with pytest.raises(ValueError, match="commission_per_lot must be >= 0"):
+            TradeSimulator(volume=0.01, commission_per_lot=-1.0)
+
+
+# ---------------------------------------------------------------------------
+# TestCostWithSLTP
+# ---------------------------------------------------------------------------
+
+class TestCostWithSLTP:
+    def test_spread_applied_on_sl_exit(self):
+        """Spread cost is applied even when trade exits via stop-loss."""
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),
+            2: (1.0980, 1.0990, 1.0940, 1.0960),  # SL hit at 1.0950
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.10, point_value=100000.0,
+                             stop_loss=0.0050, spread=0.00020)
+        signals = [_signal("BUY", 1)]
+        trades = sim.run(signals, closes, end_price=1.0960, end_time=_ts(2),
+                         candle_ohlc=candle_ohlc)
+
+        # Raw: (1.0950 - 1.1000) * 0.10 * 100000 = -50.0
+        # Spread cost: 0.00020 * 0.10 * 100000 = 2.0
+        # Net: -52.0
+        assert trades[0].close_reason == "stop_loss"
+        assert trades[0].profit == pytest.approx(-52.0)

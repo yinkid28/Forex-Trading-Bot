@@ -80,11 +80,20 @@ class TradeSimulator:
             means 50 pips. None disables stop-loss.
         take_profit: Fixed price distance for take-profit. None
             disables take-profit.
+        spread: Bid-ask spread as a price distance (e.g., 0.00020
+            for 2 pips on a 5-decimal pair). Deducted as a flat cost
+            from each trade's profit. Also covers slippage when set
+            slightly above the broker's quoted spread. Default 0.0.
+        commission_per_lot: Round-trip commission per standard lot
+            in account currency (e.g., 7.0 for $7/lot). Scaled by
+            volume. Default 0.0.
     """
 
     def __init__(self, volume: float, point_value: float = 1.0,
                  stop_loss: float | None = None,
-                 take_profit: float | None = None):
+                 take_profit: float | None = None,
+                 spread: float = 0.0,
+                 commission_per_lot: float = 0.0):
         if volume <= 0:
             raise ValueError(f"volume must be > 0, got {volume}")
         if point_value <= 0:
@@ -93,18 +102,35 @@ class TradeSimulator:
             raise ValueError(f"stop_loss must be > 0, got {stop_loss}")
         if take_profit is not None and take_profit <= 0:
             raise ValueError(f"take_profit must be > 0, got {take_profit}")
+        if spread < 0:
+            raise ValueError(f"spread must be >= 0, got {spread}")
+        if commission_per_lot < 0:
+            raise ValueError(
+                f"commission_per_lot must be >= 0, got {commission_per_lot}"
+            )
         self._volume = volume
         self._point_value = point_value
         self._stop_loss = stop_loss
         self._take_profit = take_profit
+        self._spread = spread
+        self._commission_per_lot = commission_per_lot
 
     def _make_trade(self, position: _OpenPosition, exit_price: float,
                     exit_time: datetime, reason: str) -> SimulatedTrade:
-        """Build a SimulatedTrade from an open position and exit info."""
-        profit = _calculate_profit(
+        """Build a SimulatedTrade from an open position and exit info.
+
+        Subtracts transaction costs (spread + commission) from raw profit.
+        """
+        raw_profit = _calculate_profit(
             position.direction, position.open_price, exit_price,
             position.volume, self._point_value,
         )
+        # Spread cost: spread * volume * point_value (paid once per trade)
+        # Commission: commission_per_lot * volume (round-trip, scaled by lot size)
+        cost = (self._spread * position.volume * self._point_value
+                + self._commission_per_lot * position.volume)
+        profit = raw_profit - cost
+
         return SimulatedTrade(
             direction=position.direction,
             volume=position.volume,
