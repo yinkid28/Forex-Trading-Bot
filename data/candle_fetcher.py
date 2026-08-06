@@ -52,7 +52,12 @@ def fetch_candles(
         raise ValueError(f"Invalid timeframe '{timeframe}'. Use one of: {valid}")
 
     if from_date is not None:
-        rates = mt5.copy_rates_from(symbol, tf, from_date, num_candles)
+        # copy_rates_range fetches all bars between from_date and now.
+        # copy_rates_from fetches N bars ENDING at the given date (backward),
+        # which is not what incremental sync needs.
+        rates = mt5.copy_rates_range(
+            symbol, tf, from_date, datetime.now(timezone.utc),
+        )
     else:
         rates = mt5.copy_rates_from_pos(symbol, tf, 0, num_candles)
 
