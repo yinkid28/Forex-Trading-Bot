@@ -13,7 +13,7 @@ import sys
 from datetime import datetime
 
 from backtest.report import BacktestReport, build_report
-from backtest.simulator import TradeSimulator
+from backtest.simulator import CandleBar, TradeSimulator
 from config_loader import load_config
 from data.candle_store import CandleStore
 from strategy.ma_crossover import MACrossoverStrategy
@@ -26,6 +26,8 @@ def run_backtest(
     end: str,
     symbol: str | None = None,
     point_value: float = 1.0,
+    stop_loss: float | None = None,
+    take_profit: float | None = None,
 ) -> BacktestReport:
     """Run a backtest and return a BacktestReport.
 
@@ -35,6 +37,8 @@ def run_backtest(
         end: End date (ISO format string).
         symbol: Trading symbol. Defaults to first symbol in config.
         point_value: Multiplier for P&L. Default 1.0 = raw price terms.
+        stop_loss: Fixed price distance for stop-loss. None disables.
+        take_profit: Fixed price distance for take-profit. None disables.
 
     Returns:
         A BacktestReport with all metrics and trade data.
@@ -73,13 +77,28 @@ def run_backtest(
         # Build candle_closes dict from DataFrame
         candle_closes = {ts: row["close"] for ts, row in df.iterrows()}
 
+        # Build candle_ohlc for SL/TP simulation
+        sl_tp_enabled = stop_loss is not None or take_profit is not None
+        candle_ohlc = None
+        if sl_tp_enabled:
+            candle_ohlc = {
+                ts: CandleBar(row["open"], row["high"], row["low"], row["close"])
+                for ts, row in df.iterrows()
+            }
+
         # Determine end price/time from last candle
         end_price = df.iloc[-1]["close"]
         end_time = df.index[-1]
 
         # Simulate trades
-        simulator = TradeSimulator(volume=volume, point_value=point_value)
-        trades = simulator.run(signals, candle_closes, end_price, end_time)
+        simulator = TradeSimulator(
+            volume=volume, point_value=point_value,
+            stop_loss=stop_loss, take_profit=take_profit,
+        )
+        trades = simulator.run(
+            signals, candle_closes, end_price, end_time,
+            candle_ohlc=candle_ohlc,
+        )
 
         return build_report(
             trades=trades, symbol=symbol, timeframe=timeframe,
@@ -125,18 +144,30 @@ def _print_report(report: BacktestReport) -> None:
     print(f"Max drawdown:   {report.max_drawdown:>12.2f}")
     print()
 
+    # Show close reason breakdown when SL/TP is used
+    if report.sl_closes > 0 or report.tp_closes > 0:
+        print("-" * 40)
+        print("CLOSE REASONS")
+        print("-" * 40)
+        print(f"Signal:         {report.signal_closes}")
+        print(f"Stop-loss:      {report.sl_closes}")
+        print(f"Take-profit:    {report.tp_closes}")
+        print(f"Forced (end):   {report.forced_closes}")
+        print()
+
     if report.trades:
-        print("-" * 60)
+        print("-" * 72)
         print("TRADES")
-        print("-" * 60)
+        print("-" * 72)
         print(f"{'#':>3}  {'Dir':>4}  {'Open':>10}  {'Close':>10}  "
-              f"{'Profit':>10}  {'Open Time'}")
+              f"{'Profit':>10}  {'Reason':>11}  {'Open Time'}")
         for i, t in enumerate(report.trades, 1):
             direction = "BUY" if t.direction == 0 else "SELL"
             print(f"{i:>3}  {direction:>4}  {t.open_price:>10.5f}  "
-                  f"{t.close_price:>10.5f}  {t.profit:>10.2f}  {t.open_time}")
+                  f"{t.close_price:>10.5f}  {t.profit:>10.2f}  "
+                  f"{t.close_reason:>11}  {t.open_time}")
 
-    print("=" * 60)
+    print("=" * 72)
 
 
 def main() -> None:
@@ -163,6 +194,14 @@ def main() -> None:
         "--point-value", type=float, default=1.0,
         help="P&L multiplier (default: 1.0 = raw price terms)",
     )
+    parser.add_argument(
+        "--stop-loss", type=float, default=None,
+        help="Fixed price distance for stop-loss (e.g. 0.0050 = 50 pips)",
+    )
+    parser.add_argument(
+        "--take-profit", type=float, default=None,
+        help="Fixed price distance for take-profit (e.g. 0.0100 = 100 pips)",
+    )
 
     args = parser.parse_args()
 
@@ -172,6 +211,8 @@ def main() -> None:
         end=args.end,
         symbol=args.symbol,
         point_value=args.point_value,
+        stop_loss=args.stop_loss,
+        take_profit=args.take_profit,
     )
 
     _print_report(report)

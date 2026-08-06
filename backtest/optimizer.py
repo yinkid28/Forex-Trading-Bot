@@ -15,7 +15,7 @@ from datetime import datetime
 import pandas as pd
 
 from backtest.report import build_report
-from backtest.simulator import TradeSimulator
+from backtest.simulator import CandleBar, TradeSimulator
 from config_loader import load_config
 from data.candle_store import CandleStore
 from data.indicators import add_sma
@@ -114,6 +114,8 @@ def run_optimization(
     point_value: float = 1.0,
     sort_by: str = "total_pnl",
     min_trades: int = 1,
+    stop_loss: float | None = None,
+    take_profit: float | None = None,
 ) -> list[OptimizationResult]:
     """Run a grid search over (fast_period, slow_period) combinations.
 
@@ -130,6 +132,8 @@ def run_optimization(
         point_value: Multiplier for P&L. Default 1.0.
         sort_by: Metric to sort results by. Default "total_pnl".
         min_trades: Minimum trades to include in results. Default 1.
+        stop_loss: Fixed price distance for stop-loss. None disables.
+        take_profit: Fixed price distance for take-profit. None disables.
 
     Returns:
         List of OptimizationResult sorted by sort_by (descending,
@@ -175,7 +179,19 @@ def run_optimization(
     end_time = df.index[-1]
     start_time = df.index[0]
 
-    simulator = TradeSimulator(volume=volume, point_value=point_value)
+    # Build candle_ohlc for SL/TP simulation
+    sl_tp_enabled = stop_loss is not None or take_profit is not None
+    candle_ohlc = None
+    if sl_tp_enabled:
+        candle_ohlc = {
+            ts: CandleBar(row["open"], row["high"], row["low"], row["close"])
+            for ts, row in df.iterrows()
+        }
+
+    simulator = TradeSimulator(
+        volume=volume, point_value=point_value,
+        stop_loss=stop_loss, take_profit=take_profit,
+    )
 
     # Iterate all valid (fast, slow) pairs
     results: list[OptimizationResult] = []
@@ -186,7 +202,10 @@ def run_optimization(
                 continue
 
             signals = _scan_signals(df, fast, slow)
-            trades = simulator.run(signals, candle_closes, end_price, end_time)
+            trades = simulator.run(
+                signals, candle_closes, end_price, end_time,
+                candle_ohlc=candle_ohlc,
+            )
 
             report = build_report(
                 trades=trades,
@@ -328,6 +347,14 @@ def main() -> None:
         "--min-trades", type=int, default=1,
         help="Minimum trades to include a combo in results (default: 1)",
     )
+    parser.add_argument(
+        "--stop-loss", type=float, default=None,
+        help="Fixed price distance for stop-loss (e.g. 0.0050 = 50 pips)",
+    )
+    parser.add_argument(
+        "--take-profit", type=float, default=None,
+        help="Fixed price distance for take-profit (e.g. 0.0100 = 100 pips)",
+    )
 
     args = parser.parse_args()
 
@@ -345,6 +372,8 @@ def main() -> None:
         point_value=args.point_value,
         sort_by=args.sort_by,
         min_trades=args.min_trades,
+        stop_loss=args.stop_loss,
+        take_profit=args.take_profit,
     )
 
     _print_results(

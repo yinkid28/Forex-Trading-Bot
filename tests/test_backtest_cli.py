@@ -168,3 +168,140 @@ class TestRunBacktestNoSignals:
         )
 
         assert report.total_trades == 0
+
+
+def _save_candles_ohlc(store, ohlc_rows, start="2024-01-01", freq="h"):
+    """Build a candle DataFrame from OHLC tuples and save to store.
+
+    Each element of ohlc_rows is (open, high, low, close).
+    """
+    n = len(ohlc_rows)
+    times = pd.date_range(start, periods=n, freq=freq, tz="UTC")
+    df = pd.DataFrame({
+        "open": [r[0] for r in ohlc_rows],
+        "high": [r[1] for r in ohlc_rows],
+        "low": [r[2] for r in ohlc_rows],
+        "close": [r[3] for r in ohlc_rows],
+        "volume": [100] * n,
+        "spread": [2] * n,
+        "real_volume": [0] * n,
+    }, index=times)
+    df.index.name = "time"
+    store.save(df, "EURUSD", "H1")
+    return df
+
+
+# ---------------------------------------------------------------------------
+# TestRunBacktestWithSLTP
+# ---------------------------------------------------------------------------
+
+class TestRunBacktestWithSLTP:
+    def test_stop_loss_triggers(self, tmp_path, monkeypatch):
+        """SL triggers when price moves against position."""
+        db_path = tmp_path / "test.db"
+        store = CandleStore(db_path=db_path)
+
+        # Build OHLC data: flat period, then upward crossover, then drop
+        # fast=3, slow=5 — need at least slow+1=6 bars before crossover
+        ohlc = []
+        # 6 flat bars (indices 0-5)
+        for _ in range(SLOW + 1):
+            ohlc.append((1.0, 1.0, 1.0, 1.0))
+        # 3 rising bars to trigger BUY crossover (indices 6-8)
+        ohlc.append((1.0, 1.5, 1.0, 1.5))
+        ohlc.append((1.5, 2.0, 1.5, 2.0))
+        ohlc.append((2.0, 2.5, 2.0, 2.5))
+        # 4 falling bars — SL should trigger here (indices 9-12)
+        ohlc.append((2.5, 2.5, 1.0, 1.0))  # big drop
+        ohlc.append((1.0, 1.0, 0.5, 0.5))
+        ohlc.append((0.5, 0.5, 0.3, 0.3))
+        ohlc.append((0.3, 0.3, 0.2, 0.2))
+
+        _save_candles_ohlc(store, ohlc)
+        store.close()
+
+        config_path = _write_config(tmp_path, db_path)
+        monkeypatch.setattr(
+            "backtest.__main__.CandleStore",
+            lambda: CandleStore(db_path=db_path),
+        )
+
+        report = run_backtest(
+            config_path=config_path,
+            start="2024-01-01",
+            end="2024-12-31",
+            symbol="EURUSD",
+            stop_loss=0.5,
+        )
+
+        assert report.total_trades >= 1
+        assert report.sl_closes >= 1
+        # Close reason counts should sum to total
+        total_reasons = (report.signal_closes + report.sl_closes
+                         + report.tp_closes + report.forced_closes)
+        assert total_reasons == report.total_trades
+
+    def test_take_profit_triggers(self, tmp_path, monkeypatch):
+        """TP triggers when price moves in favor of position."""
+        db_path = tmp_path / "test.db"
+        store = CandleStore(db_path=db_path)
+
+        # Flat period, then crossover producing BUY, then strong rise
+        ohlc = []
+        for _ in range(SLOW + 1):
+            ohlc.append((1.0, 1.0, 1.0, 1.0))
+        # Rising bars triggering BUY
+        ohlc.append((1.0, 1.5, 1.0, 1.5))
+        ohlc.append((1.5, 2.0, 1.5, 2.0))
+        ohlc.append((2.0, 2.5, 2.0, 2.5))
+        # Further rise — TP should trigger
+        ohlc.append((2.5, 4.0, 2.5, 3.5))  # big jump
+        ohlc.append((3.5, 4.5, 3.5, 4.0))
+
+        _save_candles_ohlc(store, ohlc)
+        store.close()
+
+        config_path = _write_config(tmp_path, db_path)
+        monkeypatch.setattr(
+            "backtest.__main__.CandleStore",
+            lambda: CandleStore(db_path=db_path),
+        )
+
+        report = run_backtest(
+            config_path=config_path,
+            start="2024-01-01",
+            end="2024-12-31",
+            symbol="EURUSD",
+            take_profit=0.5,
+        )
+
+        assert report.total_trades >= 1
+        assert report.tp_closes >= 1
+        total_reasons = (report.signal_closes + report.sl_closes
+                         + report.tp_closes + report.forced_closes)
+        assert total_reasons == report.total_trades
+
+    def test_no_sl_tp_gives_zero_counts(self, tmp_path, monkeypatch):
+        """Without SL/TP, sl_closes and tp_closes should be 0."""
+        db_path = tmp_path / "test.db"
+        store = CandleStore(db_path=db_path)
+
+        closes = [1.0] * (SLOW + 1) + [1.5, 2.0, 2.5, 2.0, 1.5, 1.0, 0.5]
+        _save_candles(store, closes)
+        store.close()
+
+        config_path = _write_config(tmp_path, db_path)
+        monkeypatch.setattr(
+            "backtest.__main__.CandleStore",
+            lambda: CandleStore(db_path=db_path),
+        )
+
+        report = run_backtest(
+            config_path=config_path,
+            start="2024-01-01",
+            end="2024-12-31",
+            symbol="EURUSD",
+        )
+
+        assert report.sl_closes == 0
+        assert report.tp_closes == 0

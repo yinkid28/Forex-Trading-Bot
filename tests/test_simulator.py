@@ -8,7 +8,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from backtest.simulator import SimulatedTrade, TradeSimulator, _calculate_profit
+from backtest.simulator import (
+    CandleBar, SimulatedTrade, TradeSimulator, _calculate_profit,
+)
 from strategy.ma_crossover import Signal
 
 
@@ -339,3 +341,521 @@ class TestCalculateProfit:
         """With point_value=1.0, profit is in raw price terms."""
         result = _calculate_profit(0, 1.1000, 1.1050, 1.0, 1.0)
         assert result == pytest.approx(0.005)
+
+
+# ===========================================================================
+# SL/TP Tests — use CandleBar OHLC data with distinct high/low
+# ===========================================================================
+
+def _ohlc(hours_and_bars: dict[int, tuple]) -> dict:
+    """Build candle_ohlc dict from {hour: (open, high, low, close)} mapping."""
+    return {_ts(h): CandleBar(*bar) for h, bar in hours_and_bars.items()}
+
+
+def _closes_from_ohlc(ohlc: dict) -> dict:
+    """Extract candle_closes dict from candle_ohlc dict."""
+    return {ts: bar.close for ts, bar in ohlc.items()}
+
+
+# ---------------------------------------------------------------------------
+# TestStopLossLong
+# ---------------------------------------------------------------------------
+
+class TestStopLossLong:
+    def test_buy_stopped_out(self):
+        """BUY at 1.1000, SL=0.0050. Candle low hits 1.0950 → stop_loss."""
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),  # entry candle
+            2: (1.0990, 1.1000, 1.0940, 1.0960),   # low <= SL level (1.0950)
+            3: (1.0960, 1.0970, 1.0950, 1.0965),   # should not be reached
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, stop_loss=0.0050)
+        signals = [_signal("BUY", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.0965, end_time=_ts(3),
+                         candle_ohlc=candle_ohlc)
+
+        assert len(trades) == 1
+        assert trades[0].close_reason == "stop_loss"
+        assert trades[0].close_price == pytest.approx(1.0950)
+        assert trades[0].close_time == _ts(2)
+
+
+# ---------------------------------------------------------------------------
+# TestStopLossShort
+# ---------------------------------------------------------------------------
+
+class TestStopLossShort:
+    def test_sell_stopped_out(self):
+        """SELL at 1.1000, SL=0.0050. Candle high hits 1.1050 → stop_loss."""
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),  # entry candle
+            2: (1.1010, 1.1060, 1.1000, 1.1040),   # high >= SL level (1.1050)
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, stop_loss=0.0050)
+        signals = [_signal("SELL", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.1040, end_time=_ts(2),
+                         candle_ohlc=candle_ohlc)
+
+        assert len(trades) == 1
+        assert trades[0].close_reason == "stop_loss"
+        assert trades[0].close_price == pytest.approx(1.1050)
+
+
+# ---------------------------------------------------------------------------
+# TestTakeProfitLong
+# ---------------------------------------------------------------------------
+
+class TestTakeProfitLong:
+    def test_buy_takes_profit(self):
+        """BUY at 1.1000, TP=0.0100. Candle high hits 1.1100 → take_profit."""
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),  # entry candle
+            2: (1.1010, 1.1050, 1.1000, 1.1040),   # no hit yet
+            3: (1.1040, 1.1110, 1.1030, 1.1090),   # high >= TP level (1.1100)
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, take_profit=0.0100)
+        signals = [_signal("BUY", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.1090, end_time=_ts(3),
+                         candle_ohlc=candle_ohlc)
+
+        assert len(trades) == 1
+        assert trades[0].close_reason == "take_profit"
+        assert trades[0].close_price == pytest.approx(1.1100)
+        assert trades[0].close_time == _ts(3)
+
+
+# ---------------------------------------------------------------------------
+# TestTakeProfitShort
+# ---------------------------------------------------------------------------
+
+class TestTakeProfitShort:
+    def test_sell_takes_profit(self):
+        """SELL at 1.1000, TP=0.0100. Candle low hits 1.0900 → take_profit."""
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),  # entry candle
+            2: (1.0990, 1.1000, 1.0890, 1.0920),   # low <= TP level (1.0900)
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, take_profit=0.0100)
+        signals = [_signal("SELL", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.0920, end_time=_ts(2),
+                         candle_ohlc=candle_ohlc)
+
+        assert len(trades) == 1
+        assert trades[0].close_reason == "take_profit"
+        assert trades[0].close_price == pytest.approx(1.0900)
+
+
+# ---------------------------------------------------------------------------
+# TestSLTPSameCandle
+# ---------------------------------------------------------------------------
+
+class TestSLTPSameCandle:
+    def test_buy_both_hit_sl_wins_pessimistic(self):
+        """BUY: both SL and TP hit, open between levels → SL wins."""
+        # Entry at 1.1000, SL=0.0050 (level 1.0950), TP=0.0100 (level 1.1100)
+        # Candle: open=1.1020 (between SL and TP), low=1.0940, high=1.1110
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),
+            2: (1.1020, 1.1110, 1.0940, 1.1050),  # both levels breached
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, stop_loss=0.0050, take_profit=0.0100)
+        signals = [_signal("BUY", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.1050, end_time=_ts(2),
+                         candle_ohlc=candle_ohlc)
+
+        assert trades[0].close_reason == "stop_loss"
+
+    def test_buy_both_hit_open_past_tp(self):
+        """BUY: both hit but open >= TP → TP wins (gapped through TP)."""
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),
+            2: (1.1110, 1.1120, 1.0940, 1.1050),  # open >= TP level
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, stop_loss=0.0050, take_profit=0.0100)
+        signals = [_signal("BUY", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.1050, end_time=_ts(2),
+                         candle_ohlc=candle_ohlc)
+
+        assert trades[0].close_reason == "take_profit"
+
+    def test_buy_both_hit_open_past_sl(self):
+        """BUY: both hit but open <= SL → SL wins (gapped through SL)."""
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),
+            2: (1.0940, 1.1120, 1.0930, 1.1050),  # open <= SL level
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, stop_loss=0.0050, take_profit=0.0100)
+        signals = [_signal("BUY", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.1050, end_time=_ts(2),
+                         candle_ohlc=candle_ohlc)
+
+        assert trades[0].close_reason == "stop_loss"
+        # Gap-through: exit at open (worse than SL level)
+        assert trades[0].close_price == pytest.approx(1.0940)
+
+
+# ---------------------------------------------------------------------------
+# TestGapThroughSL
+# ---------------------------------------------------------------------------
+
+class TestGapThroughSL:
+    def test_buy_gap_down_through_sl(self):
+        """BUY: candle opens below SL level → fill at open (gap fill)."""
+        # Entry at 1.1000, SL=0.0050 (SL level 1.0950)
+        # Next candle opens at 1.0920 — gapped through SL
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),
+            2: (1.0920, 1.0930, 1.0910, 1.0925),
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, stop_loss=0.0050)
+        signals = [_signal("BUY", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.0925, end_time=_ts(2),
+                         candle_ohlc=candle_ohlc)
+
+        assert trades[0].close_reason == "stop_loss"
+        # Exit at gap price (open), not SL level
+        assert trades[0].close_price == pytest.approx(1.0920)
+
+    def test_sell_gap_up_through_sl(self):
+        """SELL: candle opens above SL level → fill at open."""
+        # Entry at 1.1000, SL=0.0050 (SL level 1.1050)
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),
+            2: (1.1080, 1.1090, 1.1070, 1.1085),
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, stop_loss=0.0050)
+        signals = [_signal("SELL", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.1085, end_time=_ts(2),
+                         candle_ohlc=candle_ohlc)
+
+        assert trades[0].close_reason == "stop_loss"
+        assert trades[0].close_price == pytest.approx(1.1080)
+
+
+# ---------------------------------------------------------------------------
+# TestGapThroughTP
+# ---------------------------------------------------------------------------
+
+class TestGapThroughTP:
+    def test_buy_gap_up_through_tp(self):
+        """BUY: candle opens above TP level → fill at open (better than TP)."""
+        # Entry at 1.1000, TP=0.0100 (TP level 1.1100)
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),
+            2: (1.1120, 1.1130, 1.1110, 1.1125),
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, take_profit=0.0100)
+        signals = [_signal("BUY", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.1125, end_time=_ts(2),
+                         candle_ohlc=candle_ohlc)
+
+        assert trades[0].close_reason == "take_profit"
+        # Fill at open (better than TP level)
+        assert trades[0].close_price == pytest.approx(1.1120)
+
+
+# ---------------------------------------------------------------------------
+# TestSLTPNotHit
+# ---------------------------------------------------------------------------
+
+class TestSLTPNotHit:
+    def test_price_in_range_closes_on_signal(self):
+        """Price stays within SL/TP range → trade closes on signal."""
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),  # entry
+            2: (1.1005, 1.1020, 1.0980, 1.1010),   # within range
+            3: (1.1010, 1.1030, 1.0970, 1.1020),   # signal candle, still within
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        # SL=0.0050 (1.0950), TP=0.0100 (1.1100) — neither hit
+        sim = TradeSimulator(volume=0.01, stop_loss=0.0050, take_profit=0.0100)
+        signals = [_signal("BUY", 1), _signal("SELL", 3)]
+
+        trades = sim.run(signals, closes, end_price=1.1020, end_time=_ts(3),
+                         candle_ohlc=candle_ohlc)
+
+        assert trades[0].close_reason == "signal"
+
+
+# ---------------------------------------------------------------------------
+# TestNoSLTP
+# ---------------------------------------------------------------------------
+
+class TestNoSLTP:
+    def test_no_sl_tp_preserves_behavior(self):
+        """Without SL/TP, behavior is identical to original."""
+        sim = TradeSimulator(volume=0.01)
+        signals = [_signal("BUY", 1), _signal("SELL", 3)]
+        closes = {_ts(1): 1.1000, _ts(3): 1.1020}
+
+        trades = sim.run(signals, closes, end_price=1.0980, end_time=_ts(5))
+
+        assert trades[0].close_reason == "signal"
+        assert trades[1].close_reason == "forced"
+
+
+# ---------------------------------------------------------------------------
+# TestSLTPBeforeReversal
+# ---------------------------------------------------------------------------
+
+class TestSLTPBeforeReversal:
+    def test_sl_before_next_signal_opens_fresh(self):
+        """SL hits before next signal → closed, next signal opens fresh."""
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),  # BUY entry
+            2: (1.0980, 1.0990, 1.0940, 1.0960),   # SL hit (level 1.0950)
+            3: (1.0960, 1.0970, 1.0950, 1.0965),   # next signal candle
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, stop_loss=0.0050)
+        signals = [_signal("BUY", 1), _signal("BUY", 3)]
+
+        trades = sim.run(signals, closes, end_price=1.0965, end_time=_ts(3),
+                         candle_ohlc=candle_ohlc)
+
+        # Trade 1: BUY stopped out at candle 2
+        assert trades[0].close_reason == "stop_loss"
+        # Trade 2: fresh BUY opened at signal 3, force-closed
+        assert len(trades) == 2
+        assert trades[1].close_reason == "forced"
+        assert trades[1].open_price == pytest.approx(1.0965)
+
+
+# ---------------------------------------------------------------------------
+# TestSLTPOnSignalCandle
+# ---------------------------------------------------------------------------
+
+class TestSLTPOnSignalCandle:
+    def test_sl_on_signal_candle_overrides_reversal(self):
+        """SL triggers on the signal candle → close at SL, not signal close."""
+        # BUY at 1.1000, SL=0.0050 (level 1.0950)
+        # SELL signal at hour 2, but that candle's low hits SL
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),  # entry
+            2: (1.0970, 1.0980, 1.0940, 1.0960),   # signal candle, low <= SL
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, stop_loss=0.0050)
+        signals = [_signal("BUY", 1), _signal("SELL", 2)]
+
+        trades = sim.run(signals, closes, end_price=1.0960, end_time=_ts(2),
+                         candle_ohlc=candle_ohlc)
+
+        # First trade: SL hit on signal candle (not reversal)
+        assert trades[0].close_reason == "stop_loss"
+        assert trades[0].close_price == pytest.approx(1.0950)
+        # Second trade: SELL opened at signal candle's close
+        assert len(trades) == 2
+        assert trades[1].direction == 1
+
+
+# ---------------------------------------------------------------------------
+# TestSLTPAfterLastSignal
+# ---------------------------------------------------------------------------
+
+class TestSLTPAfterLastSignal:
+    def test_sl_after_last_signal(self):
+        """SL hits on candles after the final signal (before force-close)."""
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),  # entry
+            2: (1.0990, 1.1000, 1.0980, 1.0985),   # fine
+            3: (1.0980, 1.0985, 1.0940, 1.0945),   # SL hit
+            4: (1.0945, 1.0950, 1.0930, 1.0940),   # after close
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, stop_loss=0.0050)
+        signals = [_signal("BUY", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.0940, end_time=_ts(4),
+                         candle_ohlc=candle_ohlc)
+
+        assert len(trades) == 1
+        assert trades[0].close_reason == "stop_loss"
+        assert trades[0].close_time == _ts(3)
+
+    def test_tp_after_last_signal(self):
+        """TP hits after last signal."""
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),
+            2: (1.1010, 1.1050, 1.1000, 1.1040),
+            3: (1.1040, 1.1110, 1.1030, 1.1090),  # TP hit (level 1.1100)
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, take_profit=0.0100)
+        signals = [_signal("BUY", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.1090, end_time=_ts(3),
+                         candle_ohlc=candle_ohlc)
+
+        assert trades[0].close_reason == "take_profit"
+        assert trades[0].close_price == pytest.approx(1.1100)
+
+
+# ---------------------------------------------------------------------------
+# TestOnlyStopLoss
+# ---------------------------------------------------------------------------
+
+class TestOnlyStopLoss:
+    def test_only_sl_no_tp(self):
+        """Only SL set, TP never triggers even if price rises far."""
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),
+            2: (1.1010, 1.1200, 1.1000, 1.1190),  # huge rise, no TP
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, stop_loss=0.0050)
+        signals = [_signal("BUY", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.1190, end_time=_ts(2),
+                         candle_ohlc=candle_ohlc)
+
+        assert trades[0].close_reason == "forced"  # no SL hit, no TP, force-closed
+
+
+# ---------------------------------------------------------------------------
+# TestOnlyTakeProfit
+# ---------------------------------------------------------------------------
+
+class TestOnlyTakeProfit:
+    def test_only_tp_no_sl(self):
+        """Only TP set, SL never triggers even if price drops far."""
+        ohlc = {
+            1: (1.1000, 1.1010, 1.0990, 1.1000),
+            2: (1.0990, 1.1000, 1.0800, 1.0810),  # huge drop, no SL
+        }
+        candle_ohlc = _ohlc(ohlc)
+        closes = _closes_from_ohlc(candle_ohlc)
+
+        sim = TradeSimulator(volume=0.01, take_profit=0.0100)
+        signals = [_signal("BUY", 1)]
+
+        trades = sim.run(signals, closes, end_price=1.0810, end_time=_ts(2),
+                         candle_ohlc=candle_ohlc)
+
+        assert trades[0].close_reason == "forced"  # no TP hit, no SL, force-closed
+
+
+# ---------------------------------------------------------------------------
+# TestSLTPValidation
+# ---------------------------------------------------------------------------
+
+class TestSLTPValidation:
+    def test_zero_stop_loss_raises(self):
+        with pytest.raises(ValueError, match="stop_loss must be > 0"):
+            TradeSimulator(volume=0.01, stop_loss=0.0)
+
+    def test_negative_stop_loss_raises(self):
+        with pytest.raises(ValueError, match="stop_loss must be > 0"):
+            TradeSimulator(volume=0.01, stop_loss=-0.001)
+
+    def test_zero_take_profit_raises(self):
+        with pytest.raises(ValueError, match="take_profit must be > 0"):
+            TradeSimulator(volume=0.01, take_profit=0.0)
+
+    def test_negative_take_profit_raises(self):
+        with pytest.raises(ValueError, match="take_profit must be > 0"):
+            TradeSimulator(volume=0.01, take_profit=-0.001)
+
+
+# ---------------------------------------------------------------------------
+# TestSLTPMissingOHLC
+# ---------------------------------------------------------------------------
+
+class TestSLTPMissingOHLC:
+    def test_sl_set_no_ohlc_raises(self):
+        """SL set but candle_ohlc not provided → ValueError."""
+        sim = TradeSimulator(volume=0.01, stop_loss=0.0050)
+        signals = [_signal("BUY", 1)]
+        closes = {_ts(1): 1.1000}
+
+        with pytest.raises(ValueError, match="candle_ohlc is required"):
+            sim.run(signals, closes, end_price=1.1, end_time=_ts(5))
+
+    def test_tp_set_no_ohlc_raises(self):
+        sim = TradeSimulator(volume=0.01, take_profit=0.0100)
+        signals = [_signal("BUY", 1)]
+        closes = {_ts(1): 1.1000}
+
+        with pytest.raises(ValueError, match="candle_ohlc is required"):
+            sim.run(signals, closes, end_price=1.1, end_time=_ts(5))
+
+
+# ---------------------------------------------------------------------------
+# TestCloseReasonOnForceClose
+# ---------------------------------------------------------------------------
+
+class TestCloseReasonOnForceClose:
+    def test_force_closed_has_forced_reason(self):
+        sim = TradeSimulator(volume=0.01)
+        signals = [_signal("BUY", 1)]
+        closes = {_ts(1): 1.1000}
+
+        trades = sim.run(signals, closes, end_price=1.1050, end_time=_ts(5))
+        assert trades[0].close_reason == "forced"
+
+
+# ---------------------------------------------------------------------------
+# TestCloseReasonOnSignal
+# ---------------------------------------------------------------------------
+
+class TestCloseReasonOnSignal:
+    def test_signal_closed_has_signal_reason(self):
+        sim = TradeSimulator(volume=0.01)
+        signals = [_signal("BUY", 1), _signal("SELL", 3)]
+        closes = {_ts(1): 1.1000, _ts(3): 1.1020}
+
+        trades = sim.run(signals, closes, end_price=1.0980, end_time=_ts(5))
+        assert trades[0].close_reason == "signal"
+        assert trades[1].close_reason == "forced"

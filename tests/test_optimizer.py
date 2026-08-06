@@ -565,3 +565,129 @@ class TestIntegration:
         for r1, r10 in zip(results_1x, results_10x):
             if r1.total_pnl != 0.0:
                 assert r10.total_pnl == pytest.approx(r1.total_pnl * 10.0)
+
+
+def _save_candles_ohlc(store, ohlc_rows, start="2024-01-01", freq="h"):
+    """Build a candle DataFrame from OHLC tuples and save to store."""
+    n = len(ohlc_rows)
+    times = pd.date_range(start, periods=n, freq=freq, tz="UTC")
+    df = pd.DataFrame({
+        "open": [r[0] for r in ohlc_rows],
+        "high": [r[1] for r in ohlc_rows],
+        "low": [r[2] for r in ohlc_rows],
+        "close": [r[3] for r in ohlc_rows],
+        "volume": [100] * n,
+        "spread": [2] * n,
+        "real_volume": [0] * n,
+    }, index=times)
+    df.index.name = "time"
+    store.save(df, "EURUSD", "H1")
+    return df
+
+
+# ---------------------------------------------------------------------------
+# TestOptimizationWithSLTP
+# ---------------------------------------------------------------------------
+
+class TestOptimizationWithSLTP:
+    def test_sl_tp_produces_results(self, tmp_path, monkeypatch):
+        """Optimizer with SL/TP runs without error and produces results."""
+        db_path = tmp_path / "test.db"
+        store = CandleStore(db_path=db_path)
+
+        # OHLC with crossovers and price movement for SL/TP to trigger
+        ohlc = []
+        for _ in range(SLOW + 1):
+            ohlc.append((1.0, 1.0, 1.0, 1.0))
+        # Rising bars triggering BUY crossover
+        ohlc.append((1.0, 1.5, 1.0, 1.5))
+        ohlc.append((1.5, 2.0, 1.5, 2.0))
+        ohlc.append((2.0, 2.5, 2.0, 2.5))
+        # Big drop — SL should trigger
+        ohlc.append((2.5, 2.5, 1.0, 1.0))
+        ohlc.append((1.0, 1.0, 0.5, 0.5))
+        ohlc.append((0.5, 0.5, 0.3, 0.3))
+
+        _save_candles_ohlc(store, ohlc)
+        store.close()
+
+        config_path = _write_config(tmp_path)
+        monkeypatch.setattr(
+            "backtest.optimizer.CandleStore",
+            lambda: CandleStore(db_path=db_path),
+        )
+
+        results = run_optimization(
+            config_path=config_path,
+            start="2024-01-01",
+            end="2024-12-31",
+            fast_range=(2, 4, 1),
+            slow_range=(4, 6, 1),
+            stop_loss=0.5,
+            take_profit=1.0,
+            min_trades=0,
+        )
+
+        assert len(results) > 0
+
+    def test_sl_tp_changes_pnl(self, tmp_path, monkeypatch):
+        """SL/TP should produce different P&L than no SL/TP."""
+        db_path = tmp_path / "test.db"
+        store = CandleStore(db_path=db_path)
+
+        ohlc = []
+        for _ in range(SLOW + 1):
+            ohlc.append((1.0, 1.0, 1.0, 1.0))
+        ohlc.append((1.0, 1.5, 1.0, 1.5))
+        ohlc.append((1.5, 2.0, 1.5, 2.0))
+        ohlc.append((2.0, 2.5, 2.0, 2.5))
+        ohlc.append((2.5, 2.5, 1.0, 1.0))
+        ohlc.append((1.0, 1.0, 0.5, 0.5))
+        ohlc.append((0.5, 0.5, 0.3, 0.3))
+
+        _save_candles_ohlc(store, ohlc)
+        store.close()
+
+        config_path = _write_config(tmp_path)
+
+        # Run without SL/TP
+        monkeypatch.setattr(
+            "backtest.optimizer.CandleStore",
+            lambda: CandleStore(db_path=db_path),
+        )
+        results_no_sl = run_optimization(
+            config_path=config_path,
+            start="2024-01-01",
+            end="2024-12-31",
+            fast_range=(2, 3, 1),
+            slow_range=(4, 5, 1),
+            min_trades=0,
+        )
+
+        # Run with SL
+        monkeypatch.setattr(
+            "backtest.optimizer.CandleStore",
+            lambda: CandleStore(db_path=db_path),
+        )
+        results_with_sl = run_optimization(
+            config_path=config_path,
+            start="2024-01-01",
+            end="2024-12-31",
+            fast_range=(2, 3, 1),
+            slow_range=(4, 5, 1),
+            stop_loss=0.3,
+            min_trades=0,
+        )
+
+        # With a tight SL on data that drops heavily, P&L should differ
+        # (SL cuts losses earlier → different total P&L)
+        if results_no_sl and results_with_sl:
+            # At least one combo should have different P&L
+            any_different = any(
+                r1.total_pnl != pytest.approx(r2.total_pnl)
+                for r1, r2 in zip(results_no_sl, results_with_sl)
+                if r1.fast_period == r2.fast_period
+                and r1.slow_period == r2.slow_period
+                and r1.total_trades > 0
+            )
+            assert any_different

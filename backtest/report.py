@@ -53,6 +53,12 @@ class BacktestReport:
     # Risk
     max_drawdown: float        # peak-to-trough of realized cumulative P&L (positive number)
 
+    # Close reason counts (sum to total_trades)
+    signal_closes: int
+    sl_closes: int
+    tp_closes: int
+    forced_closes: int
+
     # Data
     equity_curve: list[EquityPoint]
     trades: list[SimulatedTrade]
@@ -82,7 +88,9 @@ def build_report(
             total_trades=0, winning_trades=0, losing_trades=0, win_rate=0.0,
             total_pnl=0.0, average_pnl=0.0, largest_win=0.0, largest_loss=0.0,
             gross_wins=0.0, gross_losses=0.0, profit_factor=0.0,
-            max_drawdown=0.0, equity_curve=[], trades=[],
+            max_drawdown=0.0,
+            signal_closes=0, sl_closes=0, tp_closes=0, forced_closes=0,
+            equity_curve=[], trades=[],
         )
 
     # Single pass: accumulate all metrics
@@ -92,6 +100,11 @@ def build_report(
     gross_losses = 0.0
     largest_win = 0.0
     largest_loss = 0.0
+
+    signal_closes = 0
+    sl_closes = 0
+    tp_closes = 0
+    forced_closes = 0
 
     cumulative_pnl = 0.0
     peak_pnl = 0.0
@@ -109,6 +122,16 @@ def build_report(
             gross_losses += trade.profit  # negative
             if trade.profit < largest_loss:
                 largest_loss = trade.profit
+
+        reason = trade.close_reason
+        if reason == "signal":
+            signal_closes += 1
+        elif reason == "stop_loss":
+            sl_closes += 1
+        elif reason == "take_profit":
+            tp_closes += 1
+        elif reason == "forced":
+            forced_closes += 1
 
         cumulative_pnl += trade.profit
         equity_curve.append(EquityPoint(
@@ -151,6 +174,10 @@ def build_report(
         gross_losses=gross_losses,
         profit_factor=profit_factor,
         max_drawdown=max_drawdown,
+        signal_closes=signal_closes,
+        sl_closes=sl_closes,
+        tp_closes=tp_closes,
+        forced_closes=forced_closes,
         equity_curve=equity_curve,
         trades=trades,
     )

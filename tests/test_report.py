@@ -251,3 +251,125 @@ class TestBreakEvenTrade:
         assert report.winning_trades == 0
         assert report.losing_trades == 0
         assert report.win_rate == 0.0
+
+
+def _trade_with_reason(direction: int, open_price: float, close_price: float,
+                       open_hour: int, close_hour: int, profit: float,
+                       close_reason: str) -> SimulatedTrade:
+    """Helper to build a SimulatedTrade with a specific close_reason."""
+    return SimulatedTrade(
+        direction=direction, volume=0.01,
+        open_price=open_price, close_price=close_price,
+        open_time=_ts(open_hour), close_time=_ts(close_hour),
+        profit=profit, close_reason=close_reason,
+    )
+
+
+# ---------------------------------------------------------------------------
+# TestCloseReasonCounts
+# ---------------------------------------------------------------------------
+
+class TestCloseReasonCounts:
+    def test_all_signal_closes(self):
+        """All trades closed by signal -> signal_closes == total."""
+        trades = [
+            _trade_with_reason(0, 1.10, 1.11, 1, 2, 100.0, "signal"),
+            _trade_with_reason(1, 1.11, 1.10, 2, 3, 100.0, "signal"),
+        ]
+        report = build_report(trades, **_COMMON_KWARGS)
+
+        assert report.signal_closes == 2
+        assert report.sl_closes == 0
+        assert report.tp_closes == 0
+        assert report.forced_closes == 0
+
+    def test_all_stop_loss_closes(self):
+        """All trades closed by stop-loss."""
+        trades = [
+            _trade_with_reason(0, 1.10, 1.09, 1, 2, -100.0, "stop_loss"),
+            _trade_with_reason(1, 1.11, 1.12, 3, 4, -100.0, "stop_loss"),
+        ]
+        report = build_report(trades, **_COMMON_KWARGS)
+
+        assert report.signal_closes == 0
+        assert report.sl_closes == 2
+        assert report.tp_closes == 0
+        assert report.forced_closes == 0
+
+    def test_all_take_profit_closes(self):
+        """All trades closed by take-profit."""
+        trades = [
+            _trade_with_reason(0, 1.10, 1.12, 1, 2, 200.0, "take_profit"),
+            _trade_with_reason(1, 1.12, 1.10, 3, 4, 200.0, "take_profit"),
+        ]
+        report = build_report(trades, **_COMMON_KWARGS)
+
+        assert report.signal_closes == 0
+        assert report.sl_closes == 0
+        assert report.tp_closes == 2
+        assert report.forced_closes == 0
+
+    def test_mixed_close_reasons(self):
+        """Mix of signal, SL, TP, and forced closes."""
+        trades = [
+            _trade_with_reason(0, 1.10, 1.11, 1, 2, 100.0, "signal"),
+            _trade_with_reason(0, 1.10, 1.09, 2, 3, -100.0, "stop_loss"),
+            _trade_with_reason(1, 1.12, 1.10, 3, 4, 200.0, "take_profit"),
+            _trade_with_reason(0, 1.10, 1.105, 4, 5, 50.0, "forced"),
+            _trade_with_reason(1, 1.11, 1.12, 5, 6, -100.0, "stop_loss"),
+        ]
+        report = build_report(trades, **_COMMON_KWARGS)
+
+        assert report.signal_closes == 1
+        assert report.sl_closes == 2
+        assert report.tp_closes == 1
+        assert report.forced_closes == 1
+        assert (report.signal_closes + report.sl_closes
+                + report.tp_closes + report.forced_closes) == report.total_trades
+
+    def test_counts_sum_to_total(self):
+        """Close reason counts always sum to total_trades."""
+        trades = [
+            _trade_with_reason(0, 1.10, 1.11, 1, 2, 100.0, "signal"),
+            _trade_with_reason(0, 1.10, 1.12, 2, 3, 200.0, "take_profit"),
+            _trade_with_reason(0, 1.10, 1.105, 3, 4, 50.0, "forced"),
+        ]
+        report = build_report(trades, **_COMMON_KWARGS)
+
+        total = (report.signal_closes + report.sl_closes
+                 + report.tp_closes + report.forced_closes)
+        assert total == report.total_trades
+
+
+# ---------------------------------------------------------------------------
+# TestCloseReasonCountsEmpty
+# ---------------------------------------------------------------------------
+
+class TestCloseReasonCountsEmpty:
+    def test_empty_trades_all_zeros(self):
+        """Empty trades -> all close reason counts are 0."""
+        report = build_report([], **_COMMON_KWARGS)
+
+        assert report.signal_closes == 0
+        assert report.sl_closes == 0
+        assert report.tp_closes == 0
+        assert report.forced_closes == 0
+
+
+# ---------------------------------------------------------------------------
+# TestDefaultCloseReason
+# ---------------------------------------------------------------------------
+
+class TestDefaultCloseReason:
+    def test_trades_without_explicit_reason_count_as_signal(self):
+        """Trades built with _trade() helper (no close_reason) default to signal."""
+        trades = [
+            _trade(0, 1.10, 1.11, 1, 2, profit=100.0),
+            _trade(1, 1.11, 1.10, 2, 3, profit=100.0),
+        ]
+        report = build_report(trades, **_COMMON_KWARGS)
+
+        assert report.signal_closes == 2
+        assert report.sl_closes == 0
+        assert report.tp_closes == 0
+        assert report.forced_closes == 0
