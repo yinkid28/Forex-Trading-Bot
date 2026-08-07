@@ -2,9 +2,9 @@
 
 A forex trading application with an in-built bot, built for learning and live trading on a demo account. Connects to MetaTrader 5 via HFM (HFMarketsGlobal-Demo).
 
-## Current Phase: 4 — Paper Trading (in progress)
+## Current Phase: 5a — Telegram Bot (done)
 
-Phases 1-3 are complete. Bot hardening for unattended demo operation is done: persistent kill switch, reconnection circuit breaker, status logging, stale candle detection, session summary, and live performance report. Ready to run on demo for weeks. See `ROADMAP.md` for the full phase breakdown.
+Phases 1-4 are complete. Telegram bot enables remote monitoring and control from your phone. Commands: `/status`, `/positions`, `/pnl`, `/kill`, `/resume`, `/help`. Push notifications on trade open/close. See `ROADMAP.md` for the full phase breakdown.
 
 ## What Works So Far
 
@@ -46,7 +46,14 @@ Phases 1-3 are complete. Bot hardening for unattended demo operation is done: pe
 - [x] Session summary on shutdown (duration, trades, P&L)
 - [x] Live performance report (`python live_report.py` — same metrics as backtester)
 
-### 580 passing tests across all modules.
+### Telegram Bot (Phase 5a)
+- [x] Remote monitoring from phone (`/status`, `/positions`, `/pnl`)
+- [x] Remote control (`/kill`, `/resume`)
+- [x] Push notifications on trade open/close
+- [x] User authorization (single authorized Telegram user ID)
+- [x] Daemon thread with asyncio bridge (Telegram failures cannot crash the trading loop)
+
+### 644 passing tests across all modules.
 
 ## How to Run
 
@@ -76,13 +83,16 @@ python -m backtest.walk_forward --start 2024-01-01 --end 2024-12-31 \
 
 # 7. Any of the above with --plot or --save-plot equity.png
 
-# 8. Run the live bot (demo account)
+# 8. Run the live bot (demo account, with Telegram)
 python trading_bot.py --config config.yaml --interval 300
 
-# 9. Generate performance report from live trades
+# 9. Run without Telegram
+python trading_bot.py --config config.yaml --interval 300 --no-telegram
+
+# 10. Generate performance report from live trades
 python live_report.py [--point-value 100000] [--symbol EURUSD]
 
-# 10. Run tests
+# 11. Run tests
 python -m pytest tests/ --ignore=tests/test_scheduler.py -v
 ```
 
@@ -121,8 +131,12 @@ forex-trading-bot/
 │   ├── optimizer.py         # Grid search over MA parameters
 │   ├── walk_forward.py      # Rolling IS/OOS validation
 │   └── visualization.py     # Equity curves, heatmaps, drawdown charts
-├── api/                     # FastAPI + Telegram (Phase 5)
-├── tests/                   # 580 tests across 23 test files
+├── tg_bot/
+│   ├── bot.py               # TelegramBot daemon thread + asyncio bridge
+│   ├── handlers.py          # /status, /positions, /pnl, /kill, /resume, /help
+│   └── formatter.py         # Message formatting (pure functions)
+├── api/                     # FastAPI + React dashboard (Phase 5b)
+├── tests/                   # 644 tests across 26 test files
 ├── PROJECT_BRIEF.md         # Master context and rules
 ├── ROADMAP.md               # Phase tracking and progress
 ├── .env.example
@@ -147,6 +161,7 @@ forex-trading-bot/
 | 1 — Data Pipeline | Done | MT5 connection, candle fetching, SQLite storage, indicators (RSI/MACD/SMA/ATR), chart plotting, scheduled sync |
 | 2 — Trading Engine | Done | Order execution with defensive handling, state reconciliation, trade ledger, risk guard, kill switch, live SL/TP |
 | 3 — Strategy & Backtesting | Done | MA crossover strategy, backtester, parameter optimizer, SL/TP simulation, walk-forward validation, equity curve visualization, transaction costs (spread + commission), buy-and-hold benchmark. |
-| 4 — Paper Trading | In Progress | Persistent kill switch, circuit breaker, status logging, stale detection, session summary, live report CLI. Ready for demo run. |
-| 5 — Dashboard + Telegram | Not Started | React web dashboard, Telegram commands + LLM assistant |
+| 4 — Paper Trading | Done | Persistent kill switch, circuit breaker, status logging, stale detection, session summary, live report CLI. |
+| 5a — Telegram Bot | Done | Remote monitoring/control from phone, trade notifications, user auth, daemon thread |
+| 5b — Web Dashboard | Not Started | React web dashboard, LLM assistant |
 | 6 — Deployment | Not Started | VPS hosting (Hetzner/DigitalOcean), API key security |

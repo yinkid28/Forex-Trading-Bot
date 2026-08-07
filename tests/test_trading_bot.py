@@ -1011,3 +1011,64 @@ class TestSLTPConfigWiring:
             stop_loss=None,
             take_profit=None,
         )
+
+
+# ---------------------------------------------------------------------------
+# TestTelegramIntegration
+# ---------------------------------------------------------------------------
+
+class TestTelegramIntegration:
+    """Tests for Telegram bot integration into TradingBot lifecycle."""
+
+    def test_set_telegram_bot(self, bot):
+        tg = MagicMock()
+        bot.set_telegram_bot(tg)
+        assert bot._telegram_bot is tg
+
+    def test_telegram_bot_default_none(self, bot):
+        assert bot._telegram_bot is None
+
+    def test_telegram_started_in_start(self, bot):
+        tg = MagicMock()
+        bot.set_telegram_bot(tg)
+
+        # Make the bot exit immediately after first tick
+        bot._stop_event.set()
+        bot.start()
+
+        tg.start.assert_called_once()
+
+    def test_telegram_stopped_in_shutdown(self, bot):
+        tg = MagicMock()
+        bot.set_telegram_bot(tg)
+
+        bot._shutdown()
+
+        tg.stop.assert_called_once()
+
+    def test_telegram_start_failure_continues(self, bot, caplog):
+        tg = MagicMock()
+        tg.start.side_effect = RuntimeError("Telegram down")
+        bot.set_telegram_bot(tg)
+
+        bot._stop_event.set()
+        with caplog.at_level(logging.ERROR):
+            bot.start()
+
+        assert "Failed to start Telegram bot" in caplog.text
+        # Bot should have cleared telegram_bot reference
+        assert bot._telegram_bot is None
+
+    def test_telegram_stop_failure_continues(self, bot, caplog):
+        tg = MagicMock()
+        tg.stop.side_effect = RuntimeError("Telegram stop error")
+        bot.set_telegram_bot(tg)
+
+        with caplog.at_level(logging.ERROR):
+            bot._shutdown()
+
+        assert "Error stopping Telegram bot" in caplog.text
+
+    def test_no_telegram_shutdown_safe(self, bot):
+        # No telegram bot set — shutdown should not crash
+        bot._shutdown()

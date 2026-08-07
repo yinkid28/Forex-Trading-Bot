@@ -76,12 +76,25 @@
 
 ---
 
-## Brief Phase 5 — Dashboard + Telegram (NOT STARTED)
+## Brief Phase 5 — Dashboard + Telegram (IN PROGRESS)
 
 **Goal:** Web dashboard (React) + Telegram bot (commands + LLM conversational assistant).
 
+### Phase 5a — Telegram Bot (DONE)
+
+| Step | What was built |
+|------|----------------|
+| Message formatters | Pure formatting functions for status, positions, P&L, kill result, help, trade notifications |
+| Command handlers | Async handlers for `/status`, `/positions`, `/pnl`, `/kill`, `/resume`, `/help` with per-user auth |
+| TelegramBot class | Daemon thread lifecycle with asyncio bridge, start/stop, threadsafe notifications |
+| Trading bot integration | `set_telegram_bot()`, auto start/stop in lifecycle, `--no-telegram` CLI flag |
+| Trade notifications | Callback system in `LoggingOrderExecutor`, push notifications on trade open/close |
+
+**Key files:** `tg_bot/bot.py`, `tg_bot/handlers.py`, `tg_bot/formatter.py`, `trading_bot.py`, `engine/logging_executor.py`
+
+### Phase 5b — Web Dashboard (NOT STARTED)
+
 - **Web dashboard:** positions, P&L, charts (TradingView widgets), history, settings, kill switch
-- **Telegram Layer 1:** `/status`, `/positions`, `/pnl`, `/pause`, `/kill` commands
 - **Telegram Layer 2:** LLM-powered conversational assistant (Anthropic API)
 - **Safety:** conversational layer explains/informs only, never executes trades
 
@@ -102,9 +115,10 @@
 | Area | Tests | Count |
 |------|-------|-------|
 | Data pipeline | `test_candle_fetcher`, `test_candle_store`, `test_indicators`, `test_scheduler` | ~40 |
-| Trading engine | `test_account_state`, `test_order_executor`, `test_logging_executor`, `test_trade_store`, `test_reconciler`, `test_risk_guard`, `test_kill_switch` | ~186 |
-| Strategy | `test_ma_crossover`, `test_signal_runner`, `test_signal_executor`, `test_trading_bot` | ~105 |
+| Trading engine | `test_account_state`, `test_order_executor`, `test_logging_executor`, `test_trade_store`, `test_reconciler`, `test_risk_guard`, `test_kill_switch` | ~191 |
+| Strategy | `test_ma_crossover`, `test_signal_runner`, `test_signal_executor`, `test_trading_bot` | ~112 |
 | Backtesting | `test_simulator`, `test_report`, `test_backtest_cli`, `test_optimizer`, `test_walk_forward` | ~200 |
 | Visualization | `test_visualization` | 23 |
 | Live report | `test_live_report` | 10 |
-| **Total** | | **580** |
+| Telegram | `test_tg_formatter`, `test_tg_handlers`, `test_tg_bot` | 52 |
+| **Total** | | **644** |

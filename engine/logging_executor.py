@@ -7,10 +7,13 @@ it on next startup.
 """
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 
-from engine.order_executor import ORDER_TYPE_BUY, OrderExecutor, OrderResult
+from engine.order_executor import ORDER_TYPE_BUY, ORDER_TYPE_SELL, OrderExecutor, OrderResult
 from engine.trade_store import TradeStore
+
+_ORDER_TYPE_LABELS = {ORDER_TYPE_BUY: "BUY", ORDER_TYPE_SELL: "SELL"}
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +29,23 @@ class LoggingOrderExecutor:
     def __init__(self, executor: OrderExecutor, trade_store: TradeStore):
         self._executor = executor
         self._trade_store = trade_store
+        self._on_trade_callbacks: list[Callable[[str], None]] = []
+
+    def add_trade_callback(self, callback: Callable[[str], None]) -> None:
+        """Register a callback for trade notifications.
+
+        The callback receives a pre-formatted notification string
+        whenever a trade is opened or closed successfully.
+        """
+        self._on_trade_callbacks.append(callback)
+
+    def _notify(self, text: str) -> None:
+        """Fire all registered trade callbacks."""
+        for cb in self._on_trade_callbacks:
+            try:
+                cb(text)
+            except Exception:
+                logger.exception("Trade notification callback failed")
 
     def open_market_order(self, symbol: str, order_type: str, volume: float,
                           **kwargs) -> OrderResult:
@@ -68,6 +88,12 @@ class LoggingOrderExecutor:
                     exc_info=True,
                 )
 
+            direction = _ORDER_TYPE_LABELS.get(result.order_type, "UNKNOWN")
+            self._notify(
+                f"OPENED {result.symbol} {direction} "
+                f"{result.volume} lot @ {result.price:.5f}",
+            )
+
         return result
 
     def close_position(self, ticket: int, **kwargs) -> OrderResult:
@@ -92,5 +118,11 @@ class LoggingOrderExecutor:
                     ticket,
                     exc_info=True,
                 )
+
+            direction = _ORDER_TYPE_LABELS.get(result.order_type, "UNKNOWN")
+            self._notify(
+                f"CLOSED {result.symbol} {direction} "
+                f"{result.volume} lot @ {result.price:.5f}",
+            )
 
         return result

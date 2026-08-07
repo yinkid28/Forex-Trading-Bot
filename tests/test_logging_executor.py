@@ -257,3 +257,80 @@ class TestLoggingSLTPRecording:
         trade = store.get_trade(99999)
         assert trade.sl == 0.0
         assert trade.tp == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Trade notification callbacks
+# ---------------------------------------------------------------------------
+
+class TestTradeCallbacks:
+    def test_callback_fired_on_open(self, store):
+        result = _make_order_result(success=True)
+        mock_exec = _make_mock_executor(open_result=result)
+        logging_exec = LoggingOrderExecutor(mock_exec, store)
+
+        notifications = []
+        logging_exec.add_trade_callback(notifications.append)
+        logging_exec.open_market_order("EURUSD", "BUY", 0.01)
+
+        assert len(notifications) == 1
+        assert "OPENED" in notifications[0]
+        assert "EURUSD" in notifications[0]
+        assert "BUY" in notifications[0]
+
+    def test_callback_fired_on_close(self, store):
+        # First open a trade
+        open_result = _make_order_result(success=True, order_ticket=555)
+        mock_exec = _make_mock_executor(open_result=open_result)
+        logging_exec = LoggingOrderExecutor(mock_exec, store)
+        logging_exec.open_market_order("EURUSD", "BUY", 0.01)
+
+        # Now set up close
+        close_result = _make_order_result(success=True, order_ticket=555)
+        mock_exec.close_position.return_value = close_result
+
+        notifications = []
+        logging_exec.add_trade_callback(notifications.append)
+        logging_exec.close_position(555)
+
+        assert len(notifications) == 1
+        assert "CLOSED" in notifications[0]
+
+    def test_no_callback_on_failure(self, store):
+        result = _make_order_result(success=False)
+        mock_exec = _make_mock_executor(open_result=result)
+        logging_exec = LoggingOrderExecutor(mock_exec, store)
+
+        notifications = []
+        logging_exec.add_trade_callback(notifications.append)
+        logging_exec.open_market_order("EURUSD", "BUY", 0.01)
+
+        assert len(notifications) == 0
+
+    def test_callback_exception_does_not_crash(self, store, caplog):
+        result = _make_order_result(success=True)
+        mock_exec = _make_mock_executor(open_result=result)
+        logging_exec = LoggingOrderExecutor(mock_exec, store)
+
+        def bad_callback(text):
+            raise RuntimeError("callback error")
+
+        logging_exec.add_trade_callback(bad_callback)
+
+        with caplog.at_level(logging.ERROR):
+            logging_exec.open_market_order("EURUSD", "BUY", 0.01)
+
+        assert "Trade notification callback failed" in caplog.text
+
+    def test_multiple_callbacks(self, store):
+        result = _make_order_result(success=True)
+        mock_exec = _make_mock_executor(open_result=result)
+        logging_exec = LoggingOrderExecutor(mock_exec, store)
+
+        cb1, cb2 = [], []
+        logging_exec.add_trade_callback(cb1.append)
+        logging_exec.add_trade_callback(cb2.append)
+        logging_exec.open_market_order("EURUSD", "BUY", 0.01)
+
+        assert len(cb1) == 1
+        assert len(cb2) == 1

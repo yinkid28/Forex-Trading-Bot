@@ -84,6 +84,25 @@ class TradingBot:
         self._max_reconnect_failures = max_reconnect_failures
         self._consecutive_connect_failures = 0
         self._tick_count = 0
+        self._telegram_bot = None
+
+    def set_telegram_bot(self, telegram_bot) -> None:
+        """Attach a Telegram bot for remote monitoring and control.
+
+        Must be called before start(). The Telegram bot's daemon thread
+        is started and stopped alongside the trading loop.
+
+        Also registers a trade notification callback so the Telegram bot
+        sends a message whenever a trade is opened or closed.
+        """
+        self._telegram_bot = telegram_bot
+
+        # Wire trade notifications through the executor chain
+        logging_executor = self._risk_guard._executor
+        if hasattr(logging_executor, "add_trade_callback"):
+            logging_executor.add_trade_callback(
+                telegram_bot.send_notification_threadsafe,
+            )
 
     @classmethod
     def from_config(cls, config_path: str = "config.yaml") -> "TradingBot":
@@ -239,6 +258,16 @@ class TradingBot:
             signal.signal(signal.SIGTERM, self._signal_handler)
         except (ValueError, OSError):
             pass  # SIGTERM not supported on Windows
+
+        # Start Telegram bot if configured
+        if self._telegram_bot is not None:
+            try:
+                self._telegram_bot.start()
+            except Exception:
+                logger.exception(
+                    "Failed to start Telegram bot — continuing without it",
+                )
+                self._telegram_bot = None
 
         symbols = [ctx.symbol for ctx in self._symbol_contexts]
         logger.info(
@@ -467,6 +496,12 @@ class TradingBot:
 
         self._log_session_summary()
 
+        if self._telegram_bot is not None:
+            try:
+                self._telegram_bot.stop()
+            except Exception:
+                logger.exception("Error stopping Telegram bot")
+
         try:
             self._candle_store.close()
         except Exception:
@@ -488,6 +523,10 @@ class TradingBot:
 def main():
     import argparse
 
+    from dotenv import load_dotenv
+
+    load_dotenv()
+
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s  %(levelname)-8s  %(name)s  %(message)s",
@@ -504,9 +543,24 @@ def main():
         "--interval", type=int, default=300,
         help="Seconds between ticks (default: 300)",
     )
+    parser.add_argument(
+        "--no-telegram", action="store_true",
+        help="Disable the Telegram bot",
+    )
     args = parser.parse_args()
 
     bot = TradingBot.from_config(args.config)
+
+    if not args.no_telegram:
+        try:
+            from tg_bot.bot import TelegramBot
+
+            tg = TelegramBot(bot)
+            bot.set_telegram_bot(tg)
+            logger.info("Telegram bot configured")
+        except (ImportError, ValueError) as exc:
+            logger.warning("Telegram bot disabled: %s", exc)
+
     bot.start(interval=args.interval)
 
 
