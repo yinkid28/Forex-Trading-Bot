@@ -39,7 +39,7 @@ class CandleStore:
         if db_path is None:
             db_path = _DEFAULT_DB_PATH
         self.db_path = Path(db_path)
-        self._conn = sqlite3.connect(str(self.db_path))
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._create_table()
 
     def _create_table(self) -> None:
