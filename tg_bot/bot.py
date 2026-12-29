@@ -13,7 +13,8 @@ import os
 import threading
 from typing import TYPE_CHECKING
 
-from telegram.ext import Application, CommandHandler
+from telegram.error import NetworkError
+from telegram.ext import Application, CommandHandler, ContextTypes
 
 from tg_bot.handlers import (
     cmd_help,
@@ -29,6 +30,30 @@ if TYPE_CHECKING:
     pass  # TradingBot would go here but creates circular import
 
 logger = logging.getLogger(__name__)
+
+# httpx logs every request URL at INFO, and Telegram URLs contain the bot
+# token (https://api.telegram.org/bot<TOKEN>/getUpdates).
+_TOKEN_LEAKING_LOGGERS = ("httpx", "httpcore")
+
+
+def _silence_token_leaking_loggers() -> None:
+    """Raise httpx/httpcore log level so request URLs (with token) aren't logged."""
+    for name in _TOKEN_LEAKING_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+async def _on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Log Telegram errors. Network blips get one line; others a traceback.
+
+    python-telegram-bot retries polling on its own after a NetworkError
+    (which includes TimedOut), so these are transient and not worth a
+    full traceback.
+    """
+    error = context.error
+    if isinstance(error, NetworkError):
+        logger.warning("Telegram network error (will retry): %s", error)
+    else:
+        logger.error("Telegram error", exc_info=error)
 
 
 class TelegramBot:
@@ -93,6 +118,7 @@ class TelegramBot:
 
     def _build_application(self) -> Application:
         """Build the telegram Application with all command handlers."""
+        _silence_token_leaking_loggers()
         app = Application.builder().token(self._token).build()
 
         # Store trading_bot reference where handlers can find it
@@ -106,6 +132,8 @@ class TelegramBot:
         app.add_handler(CommandHandler("resume", cmd_resume))
         app.add_handler(CommandHandler("help", cmd_help))
         app.add_handler(CommandHandler("start", cmd_help))  # Telegram default
+
+        app.add_error_handler(_on_error)
 
         return app
 

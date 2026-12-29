@@ -53,7 +53,7 @@ Phases 1-4 are complete. Telegram bot enables remote monitoring and control from
 - [x] User authorization (single authorized Telegram user ID)
 - [x] Daemon thread with asyncio bridge (Telegram failures cannot crash the trading loop)
 
-### 644 passing tests across all modules.
+### 649 passing tests across all modules.
 
 ## How to Run
 
@@ -136,7 +136,7 @@ forex-trading-bot/
 │   ├── handlers.py          # /status, /positions, /pnl, /kill, /resume, /help
 │   └── formatter.py         # Message formatting (pure functions)
 ├── api/                     # FastAPI + React dashboard (Phase 5b)
-├── tests/                   # 644 tests across 26 test files
+├── tests/                   # 649 tests across 26 test files
 ├── PROJECT_BRIEF.md         # Master context and rules
 ├── ROADMAP.md               # Phase tracking and progress
 ├── .env.example

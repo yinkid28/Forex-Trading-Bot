@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from unittest.mock import MagicMock, patch, AsyncMock
 
 import pytest
+from telegram.error import TimedOut
 
-from tg_bot.bot import TelegramBot
+from tg_bot.bot import TelegramBot, _on_error
 
 
 # ---------------------------------------------------------------------------
@@ -88,6 +90,82 @@ class TestBuildApplication:
             tg._build_application()
 
             assert mock_app.bot_data["trading_bot"] is bot
+
+    def test_registers_error_handler_on_real_application(self):
+        # Real Application (no network on build) so we exercise PTB's API,
+        # not just a mock that accepts any call.
+        tg = TelegramBot(MagicMock(), token="123:fake", authorized_user_id=1)
+        app = tg._build_application()
+        assert _on_error in app.error_handlers
+
+
+# ---------------------------------------------------------------------------
+# Token leak prevention + error handling
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def restore_http_log_levels():
+    names = ("httpx", "httpcore")
+    saved = {n: logging.getLogger(n).level for n in names}
+    yield
+    for n, level in saved.items():
+        logging.getLogger(n).setLevel(level)
+
+
+class TestTokenNotLogged:
+    def test_request_urls_not_logged_after_build(
+        self, caplog, restore_http_log_levels,
+    ):
+        logging.getLogger("httpx").setLevel(logging.NOTSET)
+        tg = TelegramBot(MagicMock(), token="123:secret-token", authorized_user_id=1)
+        tg._build_application()
+
+        # Mimic what httpx logs for every Telegram request
+        with caplog.at_level(logging.INFO):
+            logging.getLogger("httpx").info(
+                'HTTP Request: POST https://api.telegram.org/bot123:secret-token/getUpdates "HTTP/1.1 200 OK"',
+            )
+
+        assert "secret-token" not in caplog.text
+
+    def test_httpx_warnings_still_logged(self, caplog, restore_http_log_levels):
+        tg = TelegramBot(MagicMock(), token="123:fake", authorized_user_id=1)
+        tg._build_application()
+
+        with caplog.at_level(logging.INFO):
+            logging.getLogger("httpx").warning("something went wrong")
+
+        assert "something went wrong" in caplog.text
+
+
+class TestErrorHandler:
+    async def test_network_timeout_logs_single_warning(self, caplog):
+        context = MagicMock()
+        context.error = TimedOut()
+
+        with caplog.at_level(logging.INFO, logger="tg_bot.bot"):
+            await _on_error(None, context)
+
+        records = [r for r in caplog.records if r.name == "tg_bot.bot"]
+        assert len(records) == 1
+        assert records[0].levelno == logging.WARNING
+        assert records[0].exc_info is None  # no traceback
+
+    async def test_other_errors_log_traceback(self, caplog):
+        context = MagicMock()
+        try:
+            raise ValueError("handler bug")
+        except ValueError as e:
+            context.error = e
+
+        with caplog.at_level(logging.INFO, logger="tg_bot.bot"):
+            await _on_error(None, context)
+
+        records = [r for r in caplog.records if r.name == "tg_bot.bot"]
+        assert len(records) == 1
+        assert records[0].levelno == logging.ERROR
+        assert records[0].exc_info is not None
+        assert "handler bug" in caplog.text
 
 
 # ---------------------------------------------------------------------------
